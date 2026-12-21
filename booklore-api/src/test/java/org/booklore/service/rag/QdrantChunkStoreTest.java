@@ -8,6 +8,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.IntStream;
 
@@ -35,6 +36,24 @@ class QdrantChunkStoreTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> store.search(1, Collections.nCopies(768, Float.NaN), 1))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_LOCAL_QDRANT_TESTS", matches = "true")
+    void acceptsExistingDefaultVectorUnderEmptyName() {
+        String collection = "booklore_test_" + UUID.randomUUID();
+        var client = RestClient.create(URL);
+        String path = "/collections/" + collection;
+        client.put().uri(path).body(Map.of("vectors", Map.of("", Map.of("size", 768, "distance", "Cosine"))))
+                .retrieve().toBodilessEntity();
+        try {
+            var store = new QdrantChunkStore(new JsonMapper(), URL, collection, "");
+            store.ensureCollection();
+            store.upsertChunks(source(1, 10, "a"), List.of(new EpubChunk(0, "test", LOCATOR)), List.of(VECTOR));
+            assertThat(store.search(1, VECTOR, 1)).hasSize(1);
+        } finally {
+            client.delete().uri(path).retrieve().toBodilessEntity();
+        }
     }
 
     @Test

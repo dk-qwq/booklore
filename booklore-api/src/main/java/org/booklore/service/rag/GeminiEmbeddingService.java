@@ -13,8 +13,9 @@ import java.util.List;
 @Service
 @Lazy
 public class GeminiEmbeddingService {
-    private static final String MODEL = "gemini-embedding-2";
-    private static final int DIMENSIONS = 768;
+    static final String MODEL = "gemini-embedding-2";
+    static final int DIMENSIONS = 768;
+
     private static final EmbedContentConfig CONFIG =
             EmbedContentConfig.builder().outputDimensionality(DIMENSIONS).build();
 

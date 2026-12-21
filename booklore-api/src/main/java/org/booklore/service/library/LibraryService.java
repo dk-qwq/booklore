@@ -25,6 +25,7 @@ import org.booklore.repository.LibraryRepository;
 import org.booklore.repository.UserRepository;
 import org.booklore.service.NotificationService;
 import org.booklore.service.monitoring.LibraryWatchService;
+import org.booklore.service.rag.RagIndexService;
 import org.booklore.task.options.RescanLibraryContext;
 import org.booklore.util.FileService;
 import org.booklore.util.SecurityContextVirtualThread;
@@ -74,6 +75,7 @@ public class LibraryService {
     private final AuthenticationService authenticationService;
     private final UserRepository userRepository;
     private final AuditService auditService;
+    private final RagIndexService indexService;
 
     @Transactional
     @EventListener(ApplicationReadyEvent.class)
@@ -279,6 +281,8 @@ public class LibraryService {
         libraryRepository.deleteById(id);
         auditService.log(AuditAction.LIBRARY_DELETED, "Library", id, "Deleted library: " + libraryName);
         log.info("Library deleted successfully: {}", id);
+
+        indexService.removeLibraryAfterCommit(id);
     }
 
     public Book getBook(long libraryId, long bookId) {

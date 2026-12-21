@@ -44,6 +44,6 @@ public class RagIndexStateEntity {
     @Column(name = "indexed_at")
     private Instant indexedAt;
 
-    @Column(name = "update_at", nullable = false)
+    @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 }

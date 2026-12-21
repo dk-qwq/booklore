@@ -1,5 +1,6 @@
 package org.booklore.service.watcher;
 
+import org.booklore.service.rag.RagIndexService;
 import org.booklore.mapper.BookMapper;
 import org.booklore.model.entity.BookEntity;
 import org.booklore.model.entity.BookFileEntity;
@@ -27,6 +28,9 @@ import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class PendingDeletionPoolTest {
+    @Mock
+    private RagIndexService indexService;
+
 
     @Mock private BookRepository bookRepository;
     @Mock private BookFileRepository bookFileRepository;
@@ -160,6 +164,7 @@ class PendingDeletionPoolTest {
         assertThat(book.getDeleted()).isTrue();
         assertThat(book.getDeletedAt()).isNotNull();
         verify(bookRepository).save(book);
+        verifyNoInteractions(indexService);
     }
 
     @Test
@@ -174,6 +179,7 @@ class PendingDeletionPoolTest {
         pool.expireFileDeletion(Path.of("/library/subfolder/test.epub"));
 
         verify(bookFileRepository).delete(bookFile);
+        verify(indexService).scheduleRemovalAfterCommit(100L);
         assertThat(book.getDeleted()).isFalse();
     }
 
@@ -190,6 +196,7 @@ class PendingDeletionPoolTest {
 
         assertThat(book.getDeleted()).isTrue();
         verify(bookRepository).save(book);
+        verifyNoInteractions(indexService);
     }
 
     @Test

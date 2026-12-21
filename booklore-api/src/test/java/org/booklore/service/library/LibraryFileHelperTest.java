@@ -18,6 +18,8 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 @ExtendWith(MockitoExtension.class)
 class LibraryFileHelperTest {
@@ -29,7 +31,8 @@ class LibraryFileHelperTest {
         LibraryFileHelper libraryFileHelper = new LibraryFileHelper();
 
         Files.write(tempDir.resolve("happy.epub"), new byte[]{1});
-        Files.createDirectory(tempDir.resolve("some_other_random_named_dir"), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("---------")));
+        Path blocked = Files.createDirectory(tempDir.resolve("blocked"));
+        Files.write(blocked.resolve("hidden.epub"), new byte[]{1});
         Files.write(tempDir.resolve("zzzz_happ.epub"), new byte[]{1});
 
         LibraryPathEntity libraryPath = new LibraryPathEntity();
@@ -43,8 +46,26 @@ class LibraryFileHelperTest {
                 .libraryPaths(List.of(libraryPath))
                 .build();
 
-        List<LibraryFile> libraryFiles = libraryFileHelper.getLibraryFiles(testLibrary);
-        assertEquals(libraryFiles.stream().map(LibraryFile::getFileName).sorted().toList(), List.of("happy.epub", "zzzz_happ.epub"));
+        List<LibraryFile> libraryFiles;
+        var original = Files.getFileStore(blocked).supportsFileAttributeView("posix")
+                ? Files.getPosixFilePermissions(blocked) : null;
+        try {
+            if (original != null) {
+                Files.setPosixFilePermissions(blocked, PosixFilePermissions.fromString("---------"));
+            }
+            if (!Files.isReadable(blocked)) {
+                libraryFiles = libraryFileHelper.getLibraryFiles(testLibrary);
+            } else {
+                // Windows and privileged users may still have read access.
+                try (var files = mockStatic(Files.class, CALLS_REAL_METHODS)) {
+                    files.when(() -> Files.isReadable(blocked)).thenReturn(false);
+                    libraryFiles = libraryFileHelper.getLibraryFiles(testLibrary);
+                }
+            }
+        } finally {
+            if (original != null) Files.setPosixFilePermissions(blocked, original);
+        }
+        assertEquals(List.of("happy.epub", "zzzz_happ.epub"), libraryFiles.stream().map(LibraryFile::getFileName).sorted().toList());
     }
 
     private LibraryEntity createLibrary(Path path) {

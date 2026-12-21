@@ -1,5 +1,6 @@
 package org.booklore.service.library;
 
+import org.booklore.service.rag.RagIndexService;
 import org.booklore.exception.APIException;
 import org.booklore.model.dto.settings.LibraryFile;
 import org.booklore.model.entity.BookEntity;
@@ -31,6 +32,9 @@ import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class LibraryProcessingServiceTest {
+    @Mock
+    private RagIndexService indexService;
+
 
     @Mock
     private LibraryRepository libraryRepository;
@@ -64,7 +68,8 @@ class LibraryProcessingServiceTest {
                 bookDeletionService,
                 libraryFileHelper,
                 bookGroupingService,
-                entityManager
+                entityManager,
+                indexService
         );
     }
 

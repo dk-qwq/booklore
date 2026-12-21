@@ -2,10 +2,9 @@ package org.booklore.service.rag;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.booklore.model.enums.BookFileType;
-import org.booklore.repository.BookRepository;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 @Slf4j
@@ -13,27 +12,20 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class RagStartupService {
 
-    private final BookRepository bookRepository;
+    private final RagIndexService ragIndexService;
 
     @EventListener(ApplicationReadyEvent.class)
     public void initialize() {
-        var books = bookRepository.findAllWithMetadata();
-        log.info("Total books: {}", books.size());
+        log.info("Starting RAG index synchronization");
+        ragIndexService.syncAll();
+    }
 
-        for (var book : books) {
-            for (var file : book.getBookFiles()) {
-                if (!file.isBookFormat() || file.getBookType() != BookFileType.EPUB) {
-                    continue;
-                }
-
-                log.info(
-                        "Book: {}, File = {}, Path: {}, Hash: {}",
-                        book.getId(),
-                        file.getId(),
-                        file.getFullFilePath(),
-                        file.getCurrentHash()
-                );
-            }
-        }
+    @Scheduled(
+            initialDelayString = "${RAG_SYNC_INTERVAL_MS:1800000}",
+            fixedDelayString = "${RAG_SYNC_INTERVAL_MS:1800000}"
+    )
+    public void reconcile() {
+        log.info("Starting scheduled RAG synchronization");
+        ragIndexService.syncAll();
     }
 }

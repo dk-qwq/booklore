@@ -75,6 +75,10 @@ public class QdrantChunkStore {
     public synchronized void ensureCollection() {
         if (call(HttpMethod.GET, "/exists", null).required("exists").booleanValue()) {
             JsonNode vectors = call(HttpMethod.GET, "", null).at("/config/params/vectors");
+            // Qdrant can expose the default vector under the empty name.
+            if (vectors.size() == 1 && vectors.has("")) {
+                vectors = vectors.get("");
+            }
             if (vectors.path("size").asInt(-1) != DIMENSIONS
                     || !DISTANCE.equalsIgnoreCase(vectors.path("distance").asString(""))) {
                 throw new IllegalStateException("Expected Qdrant vectors " + DIMENSIONS + " " + DISTANCE

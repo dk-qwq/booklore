@@ -15,6 +15,7 @@ import tools.jackson.databind.PropertyNamingStrategies;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.TreeSet;
 
@@ -262,7 +263,7 @@ public class DeepSeekChatClient {
             throw new IllegalStateException("The existence of the evidence is incorrect.");
         }
 
-        List<Integer> sortedSourceIds = new ArrayList<>(new TreeSet<>(sourceIds));
+        List<Integer> sortedSourceIds = new ArrayList<>(new LinkedHashSet<>(sourceIds));
         for (Integer sourceId : sortedSourceIds) {
             if (sourceId < 1 || sourceId > evidenceCount) {
                 throw new IllegalStateException("The source id is incorrect.");

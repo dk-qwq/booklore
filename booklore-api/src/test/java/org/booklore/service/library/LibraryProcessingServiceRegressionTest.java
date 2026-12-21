@@ -1,5 +1,6 @@
 package org.booklore.service.library;
 
+import org.booklore.service.rag.RagIndexService;
 import org.booklore.model.dto.settings.LibraryFile;
 import org.booklore.model.entity.BookEntity;
 import org.booklore.model.entity.LibraryEntity;
@@ -28,6 +29,9 @@ import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class LibraryProcessingServiceRegressionTest {
+    @Mock
+    private RagIndexService indexService;
+
 
     @Mock
     private LibraryRepository libraryRepository;
@@ -61,7 +65,8 @@ class LibraryProcessingServiceRegressionTest {
                 bookDeletionService,
                 libraryFileHelper,
                 bookGroupingService,
-                entityManager
+                entityManager,
+                indexService
         );
     }
 
@@ -104,6 +109,7 @@ class LibraryProcessingServiceRegressionTest {
         RescanLibraryContext context = RescanLibraryContext.builder().libraryId(libraryId).build();
 
         libraryProcessingService.rescanLibrary(context);
+        verify(indexService).syncLibraryAfterCommit(libraryId);
 
         // Fileless books should NOT be marked as deleted - they are intentionally without files
         verify(bookDeletionService, never()).processDeletedLibraryFiles(any(), any());

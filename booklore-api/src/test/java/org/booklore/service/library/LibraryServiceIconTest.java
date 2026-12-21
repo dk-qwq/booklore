@@ -25,6 +25,7 @@ import org.booklore.repository.UserRepository;
 import org.booklore.model.entity.BookLoreUserEntity;
 import org.booklore.service.NotificationService;
 import org.booklore.service.monitoring.LibraryWatchService;
+import org.booklore.service.rag.RagIndexService;
 import org.booklore.util.FileService;
 
 import java.util.Collections;
@@ -63,6 +64,8 @@ class LibraryServiceIconTest {
     private UserRepository userRepository;
     @Mock
     private AuditService auditService;
+    @Mock
+    private RagIndexService indexService;
 
     @InjectMocks
     private LibraryService libraryService;
@@ -74,6 +77,15 @@ class LibraryServiceIconTest {
     void setUp() {
         user = BookLoreUser.builder().id(1L).isDefaultPassword(false).build();
         userEntity = BookLoreUserEntity.builder().id(1L).username("testuser").build();
+    }
+
+    @Test
+    void deleteLibrarySchedulesLibraryCleanupInsteadOfFileRemoval() {
+        var library = LibraryEntity.builder().id(7L).name("Books").bookEntities(List.of()).build();
+        when(libraryRepository.findById(7L)).thenReturn(Optional.of(library));
+        libraryService.deleteLibrary(7L);
+        verify(indexService).removeLibraryAfterCommit(7L);
+        verify(indexService, never()).scheduleRemovalAfterCommit(anyLong());
     }
 
     @Test

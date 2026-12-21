@@ -7,6 +7,10 @@ import org.springframework.http.HttpStatus;
 
 @Getter
 public enum ApiError {
+    CHAT_SOURCE_NOT_FOUND(HttpStatus.NOT_FOUND, "引用不存在或不可见：%s"),
+    CHAT_UPSTREAM_FAILED(HttpStatus.BAD_GATEWAY, "回答服务暂不可用：%s"),
+    RAG_STORE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "检索服务暂不可用：%s"),
+
     GENERIC_NOT_FOUND(HttpStatus.NOT_FOUND, "%s"),
     GENERIC_BAD_REQUEST(HttpStatus.BAD_REQUEST, "%s"),
     GENERIC_UNAUTHORIZED(HttpStatus.UNAUTHORIZED, "%s"),

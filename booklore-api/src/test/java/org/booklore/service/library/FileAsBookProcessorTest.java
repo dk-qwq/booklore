@@ -1,5 +1,6 @@
 package org.booklore.service.library;
 
+import org.booklore.service.rag.RagIndexService;
 import org.booklore.model.FileProcessResult;
 import org.booklore.model.dto.Book;
 import org.booklore.model.dto.BookFile;
@@ -35,6 +36,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 class FileAsBookProcessorTest {
+    @Mock
+    private RagIndexService indexService;
+
 
     @Mock
     private BookEventBroadcaster bookEventBroadcaster;
@@ -84,7 +88,8 @@ class FileAsBookProcessorTest {
                 libraryRepository,
                 fileService,
                 metadataExtractorFactory,
-                audiobookMetadataExtractor
+                audiobookMetadataExtractor,
+                indexService
         );
         fileFingerprintMock = mockStatic(FileFingerprint.class);
         fileFingerprintMock.when(() -> FileFingerprint.generateHash(any(Path.class))).thenReturn("testhash");
@@ -143,6 +148,7 @@ class FileAsBookProcessorTest {
 
         fileAsBookProcessor.processLibraryFiles(List.of(file1, file2), libraryEntity);
 
+        verify(indexService).scheduleBookAfterCommit(1L);
         verify(bookEventBroadcaster, times(2)).broadcastBookAddEvent(any());
         verify(bookFileProcessor, times(2)).processFile(any());
     }

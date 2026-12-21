@@ -17,6 +17,7 @@ import org.booklore.repository.LibraryRepository;
 import org.booklore.service.NotificationService;
 import org.booklore.service.file.FileFingerprint;
 import org.booklore.service.library.LibraryProcessingService;
+import org.booklore.service.rag.RagIndexService;
 import org.booklore.util.BookFileGroupingUtils;
 import org.booklore.util.FileUtils;
 import jakarta.transaction.Transactional;
@@ -49,6 +50,7 @@ public class BookFileTransactionalHandler {
     private final BookRepository bookRepository;
     private final BookAdditionalFileRepository bookAdditionalFileRepository;
     private final PendingDeletionPool pendingDeletionPool;
+    private final RagIndexService indexService;
 
     @Transactional()
     public void handleNewBookFile(long libraryId, Path path) {
@@ -80,6 +82,8 @@ public class BookFileTransactionalHandler {
                 bookFilePersistenceService.save(existingBook);
                 log.info("[CREATE] File '{}' restored deleted book id={}", filePath, existingBook.getId());
                 notificationService.sendMessageToPermissions(Topic.LOG, LogNotification.info("Finished processing file: " + filePath), Set.of(ADMIN, MANAGE_LIBRARY));
+
+                indexService.scheduleBookAfterCommit(existingBook.getId());
                 return;
             }
 
@@ -94,6 +98,8 @@ public class BookFileTransactionalHandler {
             bookFilePersistenceService.save(existingBook);
             log.info("[CREATE] File '{}' content changed, updated hash", filePath);
             notificationService.sendMessageToPermissions(Topic.LOG, LogNotification.info("Finished processing file: " + filePath), Set.of(ADMIN, MANAGE_LIBRARY));
+
+            indexService.scheduleBookAfterCommit(existingBook.getId());
             return;
         }
 
@@ -105,6 +111,8 @@ public class BookFileTransactionalHandler {
             pendingDeletionPool.recoverBook(match, libraryPathEntity, fileSubPath, fileName, currentHash);
             log.info("[CREATE] File '{}' matched pending deletion, recovered book id={}", filePath, match.book().bookId());
             notificationService.sendMessageToPermissions(Topic.LOG, LogNotification.info("Finished processing file: " + filePath), Set.of(ADMIN, MANAGE_LIBRARY));
+
+            indexService.scheduleBookAfterCommit(match.book().bookId());
             return;
         }
 
@@ -113,6 +121,8 @@ public class BookFileTransactionalHandler {
             bookFilePersistenceService.updatePathIfChanged(existingByHash.get(), libraryEntity, path, currentHash);
             log.info("[CREATE] File '{}' recognized as moved file, updated existing book's path", filePath);
             notificationService.sendMessageToPermissions(Topic.LOG, LogNotification.info("Finished processing file: " + filePath), Set.of(ADMIN, MANAGE_LIBRARY));
+
+            indexService.scheduleBookAfterCommit(existingByHash.get().getId());
             return;
         }
 
@@ -131,6 +141,8 @@ public class BookFileTransactionalHandler {
             autoAttachFile(filelessMatch, fileName, fileSubPath, path);
             log.info("[CREATE] Attached file '{}' to fileless book id={}", filePath, filelessMatch.getId());
             notificationService.sendMessageToPermissions(Topic.LOG, LogNotification.info("Finished processing file: " + filePath), Set.of(ADMIN, MANAGE_LIBRARY));
+
+            indexService.scheduleBookAfterCommit(filelessMatch.getId());
             return;
         }
 
@@ -154,6 +166,8 @@ public class BookFileTransactionalHandler {
         if (matchingBook != null) {
             autoAttachFile(matchingBook, fileName, fileSubPath, path);
             log.info("[CREATE] Auto-attached file '{}' to existing book", filePath);
+
+            indexService.scheduleBookAfterCommit(matchingBook.getId());
         } else {
             LibraryFile libraryFile = LibraryFile.builder()
                     .libraryEntity(libraryEntity)

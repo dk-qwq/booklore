@@ -1,5 +1,6 @@
 package org.booklore.service.watcher;
 
+import org.booklore.service.rag.RagIndexService;
 import org.booklore.model.entity.*;
 import org.booklore.model.enums.BookFileExtension;
 import org.booklore.model.enums.BookFileType;
@@ -33,6 +34,9 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class BookFileTransactionalHandlerTest {
+    @Mock
+    private RagIndexService indexService;
+
 
     @Mock private BookFilePersistenceService bookFilePersistenceService;
     @Mock private LibraryProcessingService libraryProcessingService;
@@ -57,7 +61,7 @@ class BookFileTransactionalHandlerTest {
         mocks = MockitoAnnotations.openMocks(this);
         handler = new BookFileTransactionalHandler(
                 bookFilePersistenceService, libraryProcessingService, notificationService,
-                libraryRepository, bookRepository, bookAdditionalFileRepository, pendingDeletionPool);
+                libraryRepository, bookRepository, bookAdditionalFileRepository, pendingDeletionPool, indexService);
 
         fingerprintMock = mockStatic(FileFingerprint.class);
         fileUtilsMock = mockStatic(FileUtils.class);
@@ -158,6 +162,7 @@ class BookFileTransactionalHandlerTest {
             handler.handleNewBookFile(1L, Path.of("/library/sub/test.epub"));
 
             verify(bookFilePersistenceService).save(book);
+            verify(indexService).scheduleBookAfterCommit(10L);
             org.assertj.core.api.Assertions.assertThat(book.getDeleted()).isFalse();
             org.assertj.core.api.Assertions.assertThat(book.getDeletedAt()).isNull();
         }

@@ -12,6 +12,7 @@ import org.booklore.repository.BookAdditionalFileRepository;
 import org.booklore.repository.LibraryRepository;
 import org.booklore.service.NotificationService;
 import org.booklore.service.file.FileFingerprint;
+import org.booklore.service.rag.RagIndexService;
 import org.booklore.task.options.RescanLibraryContext;
 import org.booklore.util.FileUtils;
 import jakarta.persistence.EntityManager;
@@ -46,6 +47,7 @@ public class LibraryProcessingService {
     private final BookGroupingService bookGroupingService;
     @PersistenceContext
     private final EntityManager entityManager;
+    private final RagIndexService indexService;
 
     @Transactional
     public void processLibrary(long libraryId) {
@@ -119,6 +121,8 @@ public class LibraryProcessingService {
 
         // Process new book groups
         fileAsBookProcessor.processLibraryFilesGrouped(groupingResult.newBookGroups(), libraryEntity);
+
+        indexService.syncLibraryAfterCommit(libraryEntity.getId());
 
         notificationService.sendMessage(Topic.LOG, LogNotification.info("Finished refreshing library: " + libraryEntity.getName()));
     }

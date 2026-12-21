@@ -19,6 +19,7 @@ import org.booklore.service.fileprocessor.BookFileProcessorRegistry;
 import org.booklore.service.kobo.KoboAutoShelfService;
 import org.booklore.service.metadata.extractor.AudiobookMetadataExtractor;
 import org.booklore.service.metadata.extractor.MetadataExtractorFactory;
+import org.booklore.service.rag.RagIndexService;
 import org.booklore.util.BookCoverUtils;
 import org.booklore.util.BookFileGroupingUtils;
 import org.booklore.util.FileService;
@@ -50,6 +51,7 @@ public class FileAsBookProcessor {
     private final FileService fileService;
     private final MetadataExtractorFactory metadataExtractorFactory;
     private final AudiobookMetadataExtractor audiobookMetadataExtractor;
+    private final RagIndexService indexService;
 
     @Transactional
     public void processLibraryFiles(List<LibraryFile> libraryFiles, LibraryEntity libraryEntity) {
@@ -119,6 +121,8 @@ public class FileAsBookProcessor {
                 createAdditionalBookFile(bookEntity, additionalFile);
             }
         }
+
+        indexService.scheduleBookAfterCommit(result.getBook().getId());
     }
 
     private Optional<LibraryFile> findBestPrimaryFile(List<LibraryFile> group, LibraryEntity libraryEntity) {

@@ -11,6 +11,7 @@ import org.booklore.model.websocket.Topic;
 import org.booklore.repository.BookFileRepository;
 import org.booklore.repository.BookRepository;
 import org.booklore.service.NotificationService;
+import org.booklore.service.rag.RagIndexService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -29,6 +30,7 @@ public class PendingDeletionPool {
     private final BookFileRepository bookFileRepository;
     private final NotificationService notificationService;
     private final BookMapper bookMapper;
+    private final RagIndexService indexService;
 
     private final ConcurrentHashMap<Path, PendingDeletion> pendingByPath = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Path> hashIndex = new ConcurrentHashMap<>();
@@ -195,6 +197,7 @@ public class PendingDeletionPool {
 
             long remainingFiles = bookFileRepository.countByBookId(book.getId());
             if (remainingFiles <= 1) {
+                // Keep the index during soft deletion so restoring the last file can reuse it.
                 book.setDeleted(true);
                 book.setDeletedAt(Instant.now());
                 bookRepository.save(book);
@@ -206,6 +209,8 @@ public class PendingDeletionPool {
                     bookFileRepository.findById(fs.bookFileId()).ifPresent(bf -> {
                         bookFileRepository.delete(bf);
                         log.info("[EXPIRED] BookFile id={} removed from book id={}", fs.bookFileId(), book.getId());
+
+                        indexService.scheduleRemovalAfterCommit(bf.getId());
                     });
                 }
                 notificationService.sendMessageToPermissions(Topic.BOOK_UPDATE, Set.of(book.getId()),
@@ -227,6 +232,7 @@ public class PendingDeletionPool {
             Optional<BookEntity> bookOpt = bookRepository.findById(bookSnap.bookId());
             if (bookOpt.isEmpty()) continue;
             BookEntity book = bookOpt.get();
+            // Folder removal is a soft delete. A full sync cleans up vectors after permanent deletion.
             book.setDeleted(true);
             book.setDeletedAt(Instant.now());
             bookRepository.save(book);
