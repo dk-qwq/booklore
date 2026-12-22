@@ -157,3 +157,25 @@ foliate-view::part(foot) {
   min-height: 32px;
   box-sizing: border-box;
 }
+
+.citation-notice {
+  position: fixed;
+  inset: 15% auto auto 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 90vw;
+  background: var(--p-content-background);
+  color: var(--p-text-color);
+  box-shadow: 0 4px 22px #0003;
+  padding: 1rem;
+  border-radius: .75rem;
+  z-index: 1500;
+
+  button {
+    margin-left: .6rem;
+    cursor: pointer;
+    color: var(--p-primary-color);
+    border: 0;
+    background: transparent;
+  }
+}

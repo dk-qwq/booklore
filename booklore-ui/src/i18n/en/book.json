@@ -1,5 +1,28 @@
 {
+  "chat": {
+    "follow": "What happens next?",
+    "title": "Library chat",
+    "scope": "EPUBs in this library",
+    "new": "New chat",
+    "close": "Close chat",
+    "sources": "Sources",
+    "read": "Open in reader",
+    "welcome": "Looking for a passage?",
+    "hint": "Describe a scene or paste a line from a book.",
+    "example": "Find the rabbit taking out a watch.",
+    "example2": "Why did Alice follow the rabbit?",
+    "loading": "Searching books…",
+    "denied": "You cannot access this library.",
+    "unavailable": "Library chat is unavailable. Try again later.",
+    "failed": "Could not send your question. Check your connection.",
+    "retry": "Retry",
+    "ask": "Ask a question or paste a passage…",
+    "enter": "Enter to send · Shift + Enter for a new line",
+    "send": "Send",
+    "notice": "Refreshing or switching libraries clears this chat."
+  },
   "browser": {
+    "chatTitle": "Library chat",
     "confirm": {
       "deleteMessage": "Are you sure you want to delete {{ count }} book(s)?\n\nThis will permanently remove the book files from your filesystem.\n\nThis action cannot be undone.",
       "deleteHeader": "Confirm Deletion",

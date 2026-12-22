@@ -339,10 +339,18 @@ public class BookService {
                 .body(resource);
     }
 
-    public void streamBookContent(long bookId, String bookType, HttpServletRequest request, HttpServletResponse response) throws IOException {
+    public void streamBookContent(long bookId, String bookType, Long bookFileId,
+                                  HttpServletRequest request, HttpServletResponse response) throws IOException {
         BookEntity bookEntity = bookRepository.findById(bookId).orElseThrow(() -> ApiError.BOOK_NOT_FOUND.createException(bookId));
         String filePath;
-        if (bookType != null) {
+        if (bookFileId != null) {
+            filePath = bookEntity.getBookFiles().stream()
+                    .filter(file -> bookFileId.equals(file.getId()) && file.isBookFormat()
+                            && file.getBookType() == BookFileType.EPUB)
+                    .findFirst()
+                    .orElseThrow(() -> ApiError.FILE_NOT_FOUND.createException(bookFileId))
+                    .getFullFilePath().toString();
+        } else if (bookType != null) {
             BookFileType requestedType = BookFileType.valueOf(bookType.toUpperCase());
             BookFileEntity bookFile = bookEntity.getBookFiles().stream()
                     .filter(bf -> bf.getBookType() == requestedType)

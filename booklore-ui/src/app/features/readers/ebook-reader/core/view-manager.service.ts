@@ -1,3 +1,5 @@
+import {citationRange, citationSection} from './citation-target';
+import {SourceResponse} from '../../../library-chat/library-chat.model';
 import {inject, Injectable} from '@angular/core';
 import {defer, from, Observable, of, throwError, timer} from 'rxjs';
 import {catchError, map, switchMap} from 'rxjs/operators';
@@ -35,6 +37,46 @@ export class ReaderViewManagerService {
   private eventService = inject(ReaderEventService);
   private epubStreamingService = inject(EpubStreamingService);
   private view: any;
+  private clearCitation?: () => void;
+
+  goToSource(source: SourceResponse): Observable<'exact' | 'chapter' | 'missing'> {
+    this.clearCitation?.();
+    const view = this.view;
+    const sections = view.book.sections;
+    const index = citationSection(sections.map((section: {id: string}) => section.id), source);
+    if (index < 0) return this.goTo(0).pipe(map(() => 'missing' as const));
+
+    // Foliate can resolve goTo even when the renderer failed to load the section.
+    const chapter = () => this.goTo(index).pipe(map(() =>
+      view.lastLocation?.index === index ? 'chapter' as const : 'missing' as const
+    ));
+    return defer(() => from(sections[index].createDocument() as Promise<Document>)).pipe(
+      switchMap(doc => {
+        const range = citationRange(doc, source);
+        if (!range) throw new Error('Citation range unavailable');
+        const cfi = view.getCFI(index, range);
+        if (!cfi) throw new Error('Citation CFI unavailable');
+        return this.goTo(cfi).pipe(map(() => {
+          const page = view.renderer.getContents().find((item: {index: number}) => item.index === index);
+          const layer = page?.overlayer;
+          const target = page && view.resolveCFI(cfi)?.anchor(page.doc);
+          if (!layer || !target || target.collapsed) throw new Error('Citation range unavailable');
+          // Keep this overlay independent of Foliate search results and user annotations.
+          const key = 'foliate-search:booklore-citation';
+          layer.add(key, target, layer.constructor.highlight, {color: '#ffcc33'});
+          const timerId = window.setTimeout(() => this.clearCitation?.(), 5000);
+          this.clearCitation = () => {
+            window.clearTimeout(timerId);
+            layer.remove(key);
+            this.clearCitation = undefined;
+          };
+          return 'exact' as const;
+        }));
+      }),
+      catchError(chapter)
+    );
+  }
+
 
   public get events$(): Observable<ViewEvent> {
     return this.eventService.events$;
@@ -103,6 +145,7 @@ export class ReaderViewManagerService {
   }
 
   destroy(): void {
+    this.clearCitation?.();
     this.eventService.destroy();
     this.view?.remove();
     this.view = null;
@@ -245,6 +288,7 @@ export class ReaderViewManagerService {
   }
 
   async* search(opts: { query: string; matchCase?: boolean; matchWholeWords?: boolean }): AsyncGenerator<any> {
+    this.clearCitation?.();
     if (!this.view?.search) return;
     yield* this.view.search(opts);
   }

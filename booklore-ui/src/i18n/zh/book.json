@@ -1,5 +1,28 @@
 {
+    "chat": {
+        "follow": "接下来发生了什么？",
+        "title": "书库对话",
+        "scope": "仅限本库 EPUB",
+        "new": "新对话",
+        "close": "收起对话",
+        "sources": "引用原文",
+        "read": "在阅读器中查看",
+        "welcome": "想找书里的哪一段？",
+        "hint": "说说你记得的情节，或贴上一句原文。",
+        "example": "找找白兔掏出怀表的那一段",
+        "example2": "爱丽丝为什么追了上去？",
+        "loading": "正在查找原文…",
+        "denied": "你没有访问这个书库的权限。",
+        "unavailable": "书库问答暂时不可用，请稍后重试。",
+        "failed": "提问失败，请检查网络后重试。",
+        "retry": "重试",
+        "ask": "输入问题或一段原文…",
+        "enter": "Enter 发送 · Shift + Enter 换行",
+        "send": "发送",
+        "notice": "刷新页面或切换书库后，对话将清空"
+    },
     "browser": {
+        "chatTitle": "书库对话",
         "confirm": {
             "deleteMessage": "确定要删除 {{ count }} 本书吗？\n\n这将永久删除文件系统中的图书文件。\n\n此操作无法撤销。",
             "deleteHeader": "确认删除",

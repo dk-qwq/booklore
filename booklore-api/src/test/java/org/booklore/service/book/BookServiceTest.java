@@ -2,6 +2,7 @@ package org.booklore.service.book;
 
 import org.booklore.config.security.service.AuthenticationService;
 import org.booklore.exception.APIException;
+import org.booklore.service.FileStreamingService;
 import org.booklore.service.audit.AuditService;
 import org.booklore.mapper.BookMapper;
 import org.booklore.model.dto.*;
@@ -72,6 +73,31 @@ class BookServiceTest {
     private BookUpdateService bookUpdateService;
     @Mock
     private AuditService auditService;
+
+    @Mock
+    private FileStreamingService fileStreamingService;
+
+    @Test
+    void streamsOnlyRequestedEpubOfCurrentBook() throws Exception {
+        BookEntity book = mock(BookEntity.class);
+        BookFileEntity first = mock(BookFileEntity.class);
+        BookFileEntity selected = mock(BookFileEntity.class);
+        when(bookRepository.findById(10L)).thenReturn(Optional.of(book));
+        when(book.getBookFiles()).thenReturn(List.of(first, selected));
+        when(first.getId()).thenReturn(11L);
+        when(selected.getId()).thenReturn(12L);
+        when(selected.isBookFormat()).thenReturn(true);
+        when(selected.getBookType()).thenReturn(BookFileType.EPUB);
+        Path path = Path.of("second.epub");
+        when(selected.getFullFilePath()).thenReturn(path);
+
+        bookService.streamBookContent(10L, "EPUB", 12L, null, null);
+        verify(fileStreamingService).streamWithRangeSupport(path, "application/epub+zip", null, null);
+        assertThrows(APIException.class, () -> bookService.streamBookContent(10L, "EPUB", 99L, null, null));
+        when(selected.getBookType()).thenReturn(BookFileType.PDF);
+        assertThrows(APIException.class, () -> bookService.streamBookContent(10L, "EPUB", 12L, null, null));
+        verifyNoMoreInteractions(fileStreamingService);
+    }
 
     @InjectMocks
     private BookService bookService;

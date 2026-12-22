@@ -1,4 +1,5 @@
-import {AfterViewInit, ChangeDetectorRef, Component, HostListener, inject, OnDestroy, OnInit, ViewChild} from '@angular/core';
+import {LibraryChatComponent} from '../../../library-chat/library-chat.component';
+import {signal, AfterViewInit, ChangeDetectorRef, Component, HostListener, inject, OnDestroy, OnInit, ViewChild} from '@angular/core';
 import {ActivatedRoute, NavigationStart, Router} from '@angular/router';
 import {ConfirmationService, MenuItem, MessageService} from 'primeng/api';
 import {PageTitleService} from '../../../../shared/service/page-title.service';
@@ -74,6 +75,7 @@ export enum EntityType {
   templateUrl: './book-browser.component.html',
   styleUrls: ['./book-browser.component.scss'],
   imports: [
+    LibraryChatComponent,
     Button, VirtualScrollerModule, BookCardComponent, AsyncPipe, ProgressSpinner, Menu, InputText, FormsModule,
     BookTableComponent, BookFilterComponent, Tooltip, NgClass, NgStyle, Popover,
     Checkbox, Slider, Divider, MultiSelect, TieredMenu, BadgeModule, MultiSortPopoverComponent, TranslocoDirective
@@ -136,6 +138,18 @@ export class BookBrowserComponent implements OnInit, AfterViewInit, OnDestroy {
   parsedFilters: Record<string, string[]> = {};
   entity: Library | Shelf | MagicShelf | null = null;
   entityType: EntityType | undefined;
+  readonly chatOpen = signal(false);
+  @ViewChild(LibraryChatComponent) private chat?: LibraryChatComponent;
+
+  get chatLibraryId(): number | undefined {
+    return this.entityType === EntityType.LIBRARY ? this.entity?.id ?? undefined : undefined;
+  }
+
+  toggleChat(): void {
+    if (this.showFilter) this.showFilter = false;
+    this.chatOpen.update(open => !open);
+  }
+
   bookTitle = '';
   entityOptions: MenuItem[] | undefined;
   isDrawerVisible = false;
@@ -330,7 +344,11 @@ export class BookBrowserComponent implements OnInit, AfterViewInit, OnDestroy {
     this.router.events.pipe(
       filter(event => event instanceof NavigationStart),
       takeUntil(this.destroy$)
-    ).subscribe(() => {
+    ).subscribe(event => {
+      if (event.url.split(/[?#]/)[0] !== this.router.url.split(/[?#]/)[0]) {
+        this.chatOpen.set(false);
+        this.chat?.clear();
+      }
       this.saveScrollPosition();
     });
   }
@@ -527,6 +545,7 @@ export class BookBrowserComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   toggleSidebar(): void {
+    this.chatOpen.set(false);
     this.showFilter = !this.showFilter;
     this.sidebarFilterTogglePrefService.selectedShowFilter = this.showFilter;
   }

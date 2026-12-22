@@ -1,4 +1,11 @@
 {
+  "citation": {
+    "chapter": "Opened the chapter. The exact passage could not be identified.",
+    "missing": "Chapter not found. The book may have changed.",
+    "expired": "This source is unavailable or expired. Ask again in the library.",
+    "failed": "Could not load the source. Check your connection.",
+    "retry": "Retry"
+  },
   "reader": {
     "loadingBook": "Loading book..."
   },

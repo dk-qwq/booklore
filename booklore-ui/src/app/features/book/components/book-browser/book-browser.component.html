@@ -47,6 +47,12 @@
       </div>
       <div class="toolbar-actions">
         <div class="toolbar-icons">
+          @if (chatLibraryId) {
+            <button type="button" class="chat-toggle" [attr.aria-label]="t('chatTitle')"
+                    [attr.aria-expanded]="chatOpen()" (click)="toggleChat()">
+              <i class="pi pi-sparkles"></i><span>{{ t('chatTitle') }}</span>
+            </button>
+          }
           @if (isFilterActive) {
             <a class="topbar-items topbar-item" (click)="clearFilter()">
               <i
@@ -448,6 +454,14 @@
       </div>
     }
   </div>
+
+  @if (chatLibraryId; as id) {
+    @if (chatOpen()) {
+      <div class="chat-mask" (click)="chatOpen.set(false)"></div>
+    }
+    <app-library-chat [libraryId]="id" [libraryName]="entity?.name ?? ''" [hidden]="!chatOpen()"
+                      (closed)="chatOpen.set(false)" (keydown.escape)="chatOpen.set(false)" />
+  }
 
   @if (this.showFilter) {
     <div

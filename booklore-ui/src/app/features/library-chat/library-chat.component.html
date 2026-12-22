@@ -1,0 +1,63 @@
+<div class="panel">
+<ng-container *transloco="let t; prefix: 'book.chat'">
+  <header>
+    <i class="pi pi-sparkles badge"></i>
+    <div class="title"><b>{{ t('title') }}</b><small>{{ libraryName() }} · {{ t('scope') }}</small></div>
+    <button type="button" (click)="clear()" [attr.aria-label]="t('new')" [title]="t('new')"><i class="pi pi-pen-to-square"></i></button>
+    <button type="button" (click)="closed.emit()" [attr.aria-label]="t('close')"><i class="pi pi-times"></i></button>
+  </header>
+  <div class="flow" #flow role="log" aria-live="polite">
+    @for (m of messages(); track $index) {
+      @if (m.role === 'user') {
+        <p class="mine">{{ m.content }}</p>
+      } @else {
+        <div class="author" [class.latest]="$last"><i class="pi pi-sparkles"></i> BookLore</div>
+        <p [class.muted]="m.insufficient">{{ m.content }}</p>
+        @if (m.citations?.length) {
+          <small>{{ t('sources') }}</small>
+          @for (c of m.citations; track c.chunkId) {
+            <a [href]="c.url" target="_blank" rel="noopener noreferrer">
+              <div class="source">
+                <img #cover [src]="c.cover" alt="" (error)="cover.hidden = true">
+                <div class="title"><b>{{ c.bookTitle }}</b><small>{{ c.chapterTitle }}</small></div>
+                <span>{{ c.sourceIndex }}</span>
+              </div>
+              <blockquote>{{ c.parts[0] }}@if (c.parts[1]) {<mark>{{ c.parts[1] }}</mark>{{ c.parts[2] }}}</blockquote>
+              <div class="link">{{ t('read') }} <i class="pi pi-external-link"></i></div>
+            </a>
+          }
+          @if ($last) {
+            <button type="button" class="follow" (click)="draft.set(t('follow')); field.focus()">
+              {{ t('follow') }} <i class="pi pi-arrow-right"></i>
+            </button>
+          }
+        }
+      }
+    } @empty {
+      <div class="empty">
+        <i class="pi pi-sparkles badge"></i>
+        <h3>{{ t('welcome') }}</h3>
+        <p>{{ t('hint') }}</p>
+        @for (key of ['example', 'example2']; track key) {
+          <button type="button" (click)="draft.set(t(key)); field.focus()"><i class="pi pi-search"></i>{{ t(key) }}</button>
+        }
+      </div>
+    }
+    @if (loading()) { <small><i class="pi pi-spinner pi-spin"></i> {{ t('loading') }}</small> }
+    @if (error()) {
+      <div role="alert">{{ t(error()) }} <button type="button" (click)="retry()">{{ t('retry') }}</button></div>
+    }
+  </div>
+  <footer>
+    <form (ngSubmit)="send()">
+      <textarea #field name="question" rows="2" maxlength="2000" [(ngModel)]="draft"
+                (keydown)="keydown($event)" [attr.aria-label]="t('ask')" [placeholder]="t('ask')"></textarea>
+      <div class="actions">
+        <small>{{ t('enter') }}</small>
+        <button type="submit" [disabled]="!draft().trim() || loading()" [attr.aria-label]="t('send')"><i class="pi pi-arrow-up"></i></button>
+      </div>
+    </form>
+    <small>{{ t('notice') }}</small>
+  </footer>
+</ng-container>
+</div>

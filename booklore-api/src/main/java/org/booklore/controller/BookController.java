@@ -146,9 +146,10 @@ public class BookController {
     public void getBookContent(
             @Parameter(description = "ID of the book") @PathVariable long bookId,
             @Parameter(description = "Optional book type for alternative format (e.g., EPUB, PDF, MOBI)") @RequestParam(required = false) String bookType,
+            @RequestParam(required = false) Long bookFileId,
             HttpServletRequest request,
             HttpServletResponse response) throws java.io.IOException {
-        bookService.streamBookContent(bookId, bookType, request, response);
+        bookService.streamBookContent(bookId, bookType, bookFileId, request, response);
     }
 
     @Operation(summary = "Download book", description = "Download the book file. Requires download permission or admin.")

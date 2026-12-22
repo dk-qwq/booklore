@@ -1,4 +1,6 @@
-import {Component, CUSTOM_ELEMENTS_SCHEMA, HostListener, inject, OnDestroy, OnInit} from '@angular/core';
+import {LibraryChatService} from '../../library-chat/library-chat.service';
+import {SourceResponse} from '../../library-chat/library-chat.model';
+import {signal, Component, CUSTOM_ELEMENTS_SCHEMA, HostListener, inject, OnDestroy, OnInit} from '@angular/core';
 import {CommonModule} from '@angular/common';
 import {Observable, of, Subject, throwError} from 'rxjs';
 import {catchError, map, switchMap, takeUntil, tap} from 'rxjs/operators';
@@ -97,6 +99,13 @@ export class EbookReaderComponent implements OnInit, OnDestroy {
   private relocateTimeout: any;
   private sectionFractionsTimeout: any;
 
+  private readonly chat = inject(LibraryChatService);
+  readonly citationNotice = signal('');
+
+  retryCitation() {
+    window.location.reload();
+  }
+
   isLoading = true;
   showQuickSettings = false;
   showControls = false;
@@ -178,7 +187,10 @@ export class EbookReaderComponent implements OnInit, OnDestroy {
       }),
       switchMap(() => this.loadBookFromAPI()),
       tap(() => this.isLoading = false),
-      catchError(() => {
+      catchError(error => {
+        if (this.route.snapshot.queryParamMap.has('cite')) {
+          this.citationNotice.set([400, 401, 403, 404, 410].includes(error.status) ? 'expired' : 'failed');
+        }
         this.isLoading = false;
         return of(null);
       }),
@@ -187,6 +199,8 @@ export class EbookReaderComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    clearTimeout(this.relocateTimeout);
+    clearTimeout(this.sectionFractionsTimeout);
     this.destroy$.next();
     this.destroy$.complete();
     this.viewManager.destroy();
@@ -224,8 +238,26 @@ export class EbookReaderComponent implements OnInit, OnDestroy {
 
   private loadBookFromAPI(): Observable<void> {
     this.bookId = +this.route.snapshot.paramMap.get('bookId')!;
-    this.altBookType = this.route.snapshot.queryParamMap.get('bookType') ?? undefined;
+    const params = this.route.snapshot.queryParamMap;
+    if (!params.has('cite')) {
+      this.altBookType = params.get('bookType') ?? undefined;
+      return this.openBook();
+    }
+    const chunk = params.get('cite');
+    const library = Number(params.get('library'));
+    if (!chunk || !Number.isSafeInteger(library) || library <= 0) {
+      return throwError(() => ({status: 400}));
+    }
+    this.altBookType = 'EPUB';
+    return this.chat.source(library, chunk).pipe(switchMap(source => {
+      if (source.bookId !== this.bookId || !source.bookFileId || !source.locator) {
+        return throwError(() => ({status: 404}));
+      }
+      return this.openBook(source);
+    }));
+  }
 
+  private openBook(source?: SourceResponse): Observable<void> {
     return this.bookService.getBookByIdFromAPI(this.bookId, false).pipe(
       switchMap((book) => {
         this.book = book;
@@ -235,7 +267,9 @@ export class EbookReaderComponent implements OnInit, OnDestroy {
 
         // Determine which file ID to use for progress tracking
         let bookFileId: number | undefined;
-        if (this.altBookType) {
+        if (source) {
+          bookFileId = source.bookFileId;
+        } else if (this.altBookType) {
           // Look for the alternative format file with matching type
           const altFile = book.alternativeFormats?.find(f => f.bookType === this.altBookType);
           bookFileId = altFile?.id;
@@ -249,15 +283,15 @@ export class EbookReaderComponent implements OnInit, OnDestroy {
         );
       }),
       switchMap(({book, bookType, bookFileId}) => {
-        this.progressService.initialize(this.bookId, bookType, bookFileId);
+        this.progressService.initialize(this.bookId, bookType, bookFileId, !!source);
         this.selectionService.initialize(this.bookId, this.destroy$);
         this.headerService.initialize(this.bookId, book.metadata?.title || '', this.destroy$);
 
         // Use streaming for EPUB if query param is set, blob loading otherwise (default)
-        const useStreaming = this.route.snapshot.queryParamMap.get('streaming') === 'true';
+        const useStreaming = !source && this.route.snapshot.queryParamMap.get('streaming') === 'true';
         const loadBook$ = bookType === 'EPUB' && useStreaming
           ? this.viewManager.loadEpubStreaming(this.bookId, this.altBookType)
-          : this.loadBookBlob();
+          : this.loadBookBlob(source?.bookFileId);
 
         return loadBook$.pipe(
           tap(() => {
@@ -270,6 +304,11 @@ export class EbookReaderComponent implements OnInit, OnDestroy {
           switchMap(() => {
             if (!this.hasLoadedOnce) {
               this.hasLoadedOnce = true;
+              if (source) {
+                return this.viewManager.goToSource(source).pipe(map(result => {
+                  if (result !== 'exact') this.citationNotice.set(result);
+                }));
+              }
               // Navigate to saved position if progress exists, otherwise go to first page
               if (book.epubProgress?.cfi) {
                 return this.viewManager.goTo(book.epubProgress.cfi);
@@ -286,8 +325,8 @@ export class EbookReaderComponent implements OnInit, OnDestroy {
     );
   }
 
-  private loadBookBlob(): Observable<void> {
-    return this.bookFileService.getFileContent(this.bookId, this.altBookType).pipe(
+  private loadBookBlob(bookFileId?: number): Observable<void> {
+    return this.bookFileService.getFileContent(this.bookId, this.altBookType, bookFileId).pipe(
       switchMap(fileBlob => {
         const fileUrl = URL.createObjectURL(fileBlob);
         this._fileUrl = fileUrl;
@@ -313,6 +352,7 @@ export class EbookReaderComponent implements OnInit, OnDestroy {
             this.updateSectionFractions();
             break;
           case 'relocate':
+            if (!this.isLoading) this.progressService.onNavigation(event.detail?.reason);
             if (this.relocateTimeout) clearTimeout(this.relocateTimeout);
             this.relocateTimeout = setTimeout(() => {
               this.progressService.handleRelocateEvent(event.detail);

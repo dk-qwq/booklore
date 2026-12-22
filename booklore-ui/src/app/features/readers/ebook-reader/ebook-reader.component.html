@@ -9,6 +9,17 @@
        [class.inactive]="forceNavbarVisible"
        (mouseenter)="onFooterTriggerZoneEnter()"></div>
 
+  @if (citationNotice(); as notice) {
+    <div class="citation-notice" role="alert">
+      {{ ('readerEbook.citation.' + notice) | transloco }}
+      @if (notice === 'failed') {
+        <button type="button" (click)="retryCitation()">{{ 'readerEbook.citation.retry' | transloco }}</button>
+      } @else if (notice !== 'expired') {
+        <button type="button" (click)="citationNotice.set('')" [attr.aria-label]="'common.close' | transloco">×</button>
+      }
+    </div>
+  }
+
   @if (isLoading) {
     <div class="loader-overlay">
       <div class="loader-content">
