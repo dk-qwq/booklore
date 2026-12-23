@@ -3,6 +3,14 @@
 .idea
 .vscode
 .angular
+local/
+shared/
+demo-books/
+**/.env
+**/.env.*
+**/credentials.json
+**/application-windows.*
+**/application-local.*
 
 booklore-ui/node_modules
 booklore-ui/dist

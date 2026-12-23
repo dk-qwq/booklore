@@ -1,0 +1,28 @@
+# Copy to local/windows-dev/application-windows.properties.
+# Paths are relative to the booklore-api working directory.
+server.address=127.0.0.1
+server.port=6061
+app.path-config=../shared/data
+app.bookdrop-folder=../shared/bookdrop
+app.cors.allowed-origins=http://localhost:4200
+
+spring.datasource.url=jdbc:mariadb://127.0.0.1:3366/booklore_dev?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+spring.datasource.username=booklore_dev
+spring.datasource.password=REPLACE_WITH_LOCAL_DB_PASSWORD
+
+# Use one profile. Each profile supplies its own model, dimensions and collection.
+spring.profiles.active=ollama
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+# GOOGLE_API_KEY=REPLACE_ONLY_FOR_GEMINI
+QDRANT_URL=http://127.0.0.1:6333
+RAG_PROGRESS_FILE=../local/windows-dev/rag-progress.json
+QDRANT_API_KEY=
+
+# Book chat uses DeepSeek with either embedding provider.
+DEEPSEEK_API_KEY=
+DEEPSEEK_MODEL=deepseek-flash
+DEEPSEEK_BASE_URL=https://api.deepseek.com/chat/completions
+
+# No matching file on a normal installation. Replace with one book_file.id
+# for a single-file trial, or remove this line for library-wide indexing.
+RAG_ONLY_BOOK_FILE_ID=-1

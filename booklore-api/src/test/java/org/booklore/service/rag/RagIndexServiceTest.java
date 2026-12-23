@@ -1,5 +1,6 @@
 package org.booklore.service.rag;
 
+import org.booklore.config.RagProperties;
 import org.booklore.model.entity.BookEntity;
 import org.booklore.model.entity.BookFileEntity;
 import org.booklore.model.entity.LibraryEntity;
@@ -28,9 +29,34 @@ import static org.mockito.Mockito.*;
 class RagIndexServiceTest {
     private final BookFileRepository files = mock(BookFileRepository.class);
     private final RagIndexStateRepository states = mock(RagIndexStateRepository.class);
-    private final RagIndexService service = new RagIndexService(files, mock(BookRepository.class), states,
-            mock(EpubChunkExtractor.class), mock(GeminiEmbeddingService.class), mock(QdrantChunkStore.class),
-            new TransactionTemplate(mock(PlatformTransactionManager.class)), new ObjectMapper());
+    private final RagIndexService service = indexService(RagTestProperties.gemini("test"));
+
+    private RagIndexService indexService(RagProperties props) {
+        return new RagIndexService(files, mock(BookRepository.class), states,
+                mock(EpubChunkExtractor.class), mock(EmbeddingService.class), mock(QdrantChunkStore.class),
+                new TransactionTemplate(mock(PlatformTransactionManager.class)), new ObjectMapper(), props);
+    }
+
+    private String revision(RagProperties props) {
+        var index = indexService(props);
+        try {
+            return index.loadSource(1L).revision();
+        } finally {
+            index.close();
+        }
+    }
+
+    @Test
+    void revisionTracksModelAndOverlapButIgnoresBatchSize() {
+        var props = RagTestProperties.gemini("test");
+        var e = props.embedding();
+        var original = revision(props);
+        var smallerBatch = new RagProperties.Embedding(e.provider(), e.model(), e.dimensions(), 4, 1, null, null, null);
+        var otherModel = new RagProperties.Embedding(e.provider(), "other", e.dimensions(), 32, 1, null, null, null);
+        assertEquals(original, revision(new RagProperties(smallerBatch, props.chunking(), props.qdrant())));
+        assertNotEquals(original, revision(new RagProperties(otherModel, props.chunking(), props.qdrant())));
+        assertNotEquals(original, revision(new RagProperties(e, new RagProperties.Chunking(512, 0), props.qdrant())));
+    }
 
     @TempDir Path dir;
     private Path path;

@@ -1,0 +1,9 @@
+rag:
+  embedding:
+    provider: gemini
+    model: gemini-embedding-2
+    dimensions: 768
+    batch-size: 32
+    concurrency: 1
+  qdrant:
+    collection: book_chunks_gemini_v2

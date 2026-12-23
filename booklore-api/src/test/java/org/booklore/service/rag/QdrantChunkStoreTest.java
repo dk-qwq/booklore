@@ -1,15 +1,24 @@
 package org.booklore.service.rag;
 
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -26,8 +35,135 @@ class QdrantChunkStoreTest {
     }
 
     @Test
+    void sendsQdrantRequestsWithoutAnHttp2Upgrade() throws IOException {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/collections/test_ollama/points/count", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                if (exchange.getRequestHeaders().containsKey("Upgrade")) {
+                    exchange.sendResponseHeaders(400, -1);
+                    return;
+                }
+                var response = "{\"status\":\"ok\",\"result\":{\"count\":2}}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            }
+        });
+        server.start();
+        try {
+            var url = "http://127.0.0.1:" + server.getAddress().getPort();
+            var store = new QdrantChunkStore(new JsonMapper(), RagTestProperties.ollama(url), url, "");
+            assertThat(store.countChunks(1, "revision")).isEqualTo(2);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void reusesWarmConnectionsButExpiresBeforeRemoteIdleTimeout() throws Exception {
+        var ports = new CopyOnWriteArrayList<Integer>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                ports.add(exchange.getRemoteAddress().getPort());
+                exchange.getRequestBody().readAllBytes();
+                var response = "{\"status\":\"ok\",\"result\":{\"count\":1}}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            }
+        });
+        server.start();
+        var url = "http://127.0.0.1:" + server.getAddress().getPort();
+        try (var store = new QdrantChunkStore(new JsonMapper(), RagTestProperties.ollama(url), url, "")) {
+            store.countChunks(1, "a");
+            store.countChunks(1, "a");
+            Thread.sleep(2200);
+            store.countChunks(1, "a");
+            assertThat(ports).hasSize(3);
+            assertThat(ports.get(1)).isEqualTo(ports.getFirst());
+            assertThat(ports.getLast()).isNotEqualTo(ports.getFirst());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void rejectsGeminiVectorsInOllamaCollectionBeforeSending() {
+        var props = RagTestProperties.ollama("http://localhost:1");
+        var store = new QdrantChunkStore(new JsonMapper(), props, "http://localhost:1", "");
+        assertThatThrownBy(() -> store.search(1, VECTOR, 1))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("1024");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"disconnectOnce", "disconnectAlways", "badRequest", "unavailableOnce"})
+    void retriesTransientFailuresWithTheSamePoints(String scenario) throws IOException {
+        var requests = new CopyOnWriteArrayList<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String root = "/collections/test_retry";
+        server.createContext(root, exchange -> {
+            try (exchange) {
+                String path = exchange.getRequestURI().getPath().substring(root.length());
+                var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                if (path.equals("/points")) {
+                    requests.add(body);
+                    if (scenario.equals("badRequest")) {
+                        exchange.sendResponseHeaders(400, -1);
+                        return;
+                    }
+                    if (scenario.equals("unavailableOnce") && requests.size() == 1) {
+                        exchange.sendResponseHeaders(503, -1);
+                        return;
+                    }
+                    // Close after consuming the entire batch, before sending any response headers.
+                    if (requests.size() == 1 || scenario.equals("disconnectAlways")) return;
+                }
+                String result = switch (path) {
+                    case "/exists" -> "{\"exists\":false}";
+                    case "" -> "true";
+                    case "/index", "/points" -> "{\"status\":\"completed\"}";
+                    default -> throw new IllegalArgumentException(path);
+                };
+                var bytes = ("{\"status\":\"ok\",\"result\":" + result + "}").getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        server.start();
+        try {
+            var url = "http://127.0.0.1:" + server.getAddress().getPort();
+            var store = new QdrantChunkStore(new JsonMapper(), RagTestProperties.gemini("test_retry"), url, "");
+            Runnable upsert = () -> store.upsertChunks(source(1, 3, "a"),
+                    List.of(new EpubChunk(12, "text", LOCATOR)), List.of(VECTOR));
+            switch (scenario) {
+                case "disconnectOnce", "unavailableOnce" -> {
+                    var retries = new java.util.concurrent.atomic.AtomicInteger();
+                    ScopedValue.where(RagHttpRetry.ON_RETRY, (Runnable) retries::incrementAndGet).run(upsert);
+                    assertThat(retries.get()).isEqualTo(1);
+                    assertThat(requests).hasSize(2);
+                }
+                case "disconnectAlways" -> {
+                    assertThatThrownBy(upsert::run).isInstanceOf(ResourceAccessException.class);
+                    assertThat(requests).hasSize(4);
+                }
+                case "badRequest" -> {
+                    assertThatThrownBy(upsert::run).isInstanceOf(HttpClientErrorException.BadRequest.class);
+                    assertThat(requests).hasSize(1);
+                }
+            }
+            assertThat(requests).containsOnly(requests.getFirst());
+            assertThat(requests.getFirst()).contains(store.chunkId(3, "a", 12).toString());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void rejectsInvalidBatchesBeforeContactingQdrant() {
-        var store = new QdrantChunkStore(new JsonMapper(), "http://localhost:1", "unused", "");
+        var store = new QdrantChunkStore(new JsonMapper(), RagTestProperties.gemini("unused"), "http://localhost:1", "");
         var source = source(1, 10, "a");
         var chunk = new EpubChunk(7, "text", LOCATOR);
         assertThatThrownBy(() -> store.upsertChunks(source, List.of(chunk), List.of()))
@@ -47,7 +183,7 @@ class QdrantChunkStoreTest {
         client.put().uri(path).body(Map.of("vectors", Map.of("", Map.of("size", 768, "distance", "Cosine"))))
                 .retrieve().toBodilessEntity();
         try {
-            var store = new QdrantChunkStore(new JsonMapper(), URL, collection, "");
+            var store = new QdrantChunkStore(new JsonMapper(), RagTestProperties.gemini(collection), URL, "");
             store.ensureCollection();
             store.upsertChunks(source(1, 10, "a"), List.of(new EpubChunk(0, "test", LOCATOR)), List.of(VECTOR));
             assertThat(store.search(1, VECTOR, 1)).hasSize(1);
@@ -60,7 +196,7 @@ class QdrantChunkStoreTest {
     @EnabledIfEnvironmentVariable(named = "RUN_LOCAL_QDRANT_TESTS", matches = "true")
     void roundTripsAcrossPagesLibrariesAndRevisions() {
         String collection = "booklore_test_" + UUID.randomUUID();
-        var store = new QdrantChunkStore(new JsonMapper(), URL, collection, "");
+        var store = new QdrantChunkStore(new JsonMapper(), RagTestProperties.gemini(collection), URL, "");
         var source = source(1, 10, "a");
         var chunks = IntStream.range(0, 129)
                 .mapToObj(i -> new EpubChunk(i, "White\n Rabbit " + i, LOCATOR)).toList();

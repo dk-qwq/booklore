@@ -1,133 +1,95 @@
-# BookLore 本机开发流程
+# BookLore Windows 开发指南
 
-以下示例在 Windows PowerShell 中运行，仓库路径为 `D:\project\booklore`。JDK 25 后端和 Angular 前端在 Windows 上运行，两个开发数据库使用 WSLC。
+在仓库根目录打开 PowerShell。首次运行需要 JDK 25、Node.js 24 和 MariaDB 开发库 `booklore_dev`（端口 `3366`）。已有配置可直接看[日常启动](#start)。
 
-本机的启动脚本、代理和数据库配置都放在 `local/windows-dev/`，该目录由 Git 忽略。新克隆的仓库可以直接使用下方的 Gradle 命令编译和测试后端。启动部分假定本机已有这些脚本和 WSLC 容器。
+## 首次配置
 
-| 服务 | 本机实例 | 地址 |
-| --- | --- | --- |
-| MariaDB | `booklore-dev-db`，数据库 `booklore_dev` | `127.0.0.1:3366` |
-| Qdrant | `booklore-qdrant`，数据卷 `booklore-qdrant-data` | REST `127.0.0.1:6333`，gRPC `127.0.0.1:6334` |
-| BookLore 后端 | `start-api.ps1` | `http://127.0.0.1:6061` |
-| BookLore 前端 | `start-ui.ps1` | `http://localhost:4200` |
-
-## 本机配置
-
-在 `local/windows-dev/application-windows.properties` 中保留已有的数据库和路径设置。需要调用模型时，填写相应密钥并重启后端。下面列出两个密钥占位符和客户端的默认配置。DeepSeek 地址要包含完整的 `/chat/completions` 路径。本机 Qdrant 未启用认证时，`QDRANT_API_KEY` 留空。
-
-```properties
-GOOGLE_API_KEY=YOUR_GOOGLE_API_KEY
-DEEPSEEK_API_KEY=YOUR_DEEPSEEK_API_KEY
-DEEPSEEK_MODEL=deepseek-flash
-DEEPSEEK_BASE_URL=https://api.deepseek.com/chat/completions
-QDRANT_URL=http://localhost:6333
-QDRANT_COLLECTION=book_chunks_v1
-QDRANT_API_KEY=
-```
-
-## 编译后端
-
-在仓库根目录运行。脚本将 Windows PowerShell 5.1 的终端编码和 Java 输出编码设置为 UTF-8。`-CompileOnly` 仅编译后端主代码。日常启动会按需编译。
+安装前端依赖，复制[后端配置](examples/windows-dev/application-windows.properties.example)和[前端代理](examples/windows-dev/proxy.conf.json.example)。已有文件会保留。
 
 ```powershell
-Set-Location 'D:\project\booklore'
-.\local\windows-dev\start-api.ps1 -CompileOnly
-```
-
-## 验证后端
-
-使用 Gradle Wrapper 编译主代码和测试代码，然后运行 RAG 测试。默认无需模型密钥或数据库。DeepSeek 使用本机模拟 HTTP 服务，Gemini 使用模拟 SDK 响应。
-
-```powershell
-Set-Location 'D:\project\booklore\booklore-api'
-.\gradlew.bat compileJava compileTestJava
-.\gradlew.bat test --tests 'org.booklore.service.rag.*' -x jacocoTestReport
-```
-
-要验证真实 Qdrant 的分页、书库隔离和版本清理，先按下文启动 Qdrant。测试固定连接无需认证的 `http://localhost:6333`，使用随机命名的 `booklore_test_*` 集合并在结束时清理。用 `--rerun` 避免 Gradle 复用上次跳过集成测试的结果。
-
-```powershell
-Set-Location 'D:\project\booklore\booklore-api'
-$previous = $env:RUN_LOCAL_QDRANT_TESTS
-try {
-    $env:RUN_LOCAL_QDRANT_TESTS = 'true'
-    .\gradlew.bat test --rerun --tests 'org.booklore.service.rag.QdrantChunkStoreTest' -x jacocoTestReport
-} finally {
-    $env:RUN_LOCAL_QDRANT_TESTS = $previous
+npm.cmd --prefix .\booklore-ui ci
+$dev = '.\local\windows-dev'
+New-Item -ItemType Directory -Force -Path $dev, '.\shared\data', '.\shared\bookdrop' | Out-Null
+foreach ($name in 'application-windows.properties', 'proxy.conf.json') {
+    $target = Join-Path $dev $name
+    if (-not (Test-Path -LiteralPath $target)) {
+        Copy-Item -LiteralPath ".\docs\examples\windows-dev\$name.example" -Destination $target
+    }
 }
 ```
 
-在 `booklore-api` 目录运行 `.\gradlew.bat test bootJar` 可执行后端全套测试并打包。测试报告位于 `build/reports/tests/test/index.html`。当前 RAG 启动逻辑只枚举 EPUB 文件，完整索引和问答流程尚未接通。
+编辑 `local/windows-dev/application-windows.properties`，填入数据库账号和密码。个人笔记、脚本和密钥留在 `local/windows-dev/`。书库问答需要 `DEEPSEEK_API_KEY`，问题和检索到的片段会发送给 DeepSeek。
 
-### Windows 全套测试的已知限制
+用 `spring.profiles.active` 选择一个模型。切换前检查同名环境变量 `SPRING_PROFILES_ACTIVE`，切换后重启后端并等待重新索引。
 
-在 Windows 11 上，以下用例在引入 RAG 前的 `01b34075` 也能复现失败。排查时请对照测试报告中的具体异常。
+| Profile | 模型 | 维度 | Qdrant 集合 |
+| --- | --- | ---: | --- |
+| [ollama](../booklore-api/src/main/resources/application-ollama.yaml)（默认） | `qwen3-embedding:0.6b` | 1024 | `book_chunks_qwen3_v1` |
+| [gemini](../booklore-api/src/main/resources/application-gemini.yaml) | `gemini-embedding-2` | 768 | `book_chunks_gemini_v2` |
 
-| 测试类 | 触发条件 |
-| --- | --- |
-| `FileMoveHelperTest` | 当前账户没有创建符号链接的权限 |
-| `LibraryFileHelperTest` | 文件系统不支持创建目录时设置 POSIX 权限 |
-| `FfprobeServiceTest` | 二进制文件名仅适配 Linux 和 macOS，Windows 上提前返回也会触发 Mockito 未使用桩的错误 |
-| `BookFilePersistenceServiceTest` | 用例期望 `/library`，Windows 返回带盘符的绝对路径 |
+本机 Ollama 首次执行 `ollama pull qwen3-embedding:0.6b`。Gemini 需要 `GOOGLE_API_KEY`，建索引时会将书籍片段发给 Google。
 
-## 启动
+<a id="single-book"></a>
+### 单书验证与全库同步
 
-### WSLC 数据库
+**启动后端前检查 `RAG_ONLY_BOOK_FILE_ID`。** 启动后会自动同步 EPUB，随后定时同步。
 
-在一个 PowerShell 窗口启动已有的两个开发容器。
+- 首次导入可保留示例值 `-1`。验证一本书时，改成对应的 `book_file.id` 并重启后端。
+- 该设置只限制索引和清理，查询仍按书库权限执行。确认要同步全库后，再移除配置和同名环境变量并重启。
+
+<a id="start"></a>
+## 日常启动
+
+**窗口 A**　按部署方式启动依赖。
+
+- **腾讯云**　执行 `wslc start booklore-dev-db`，完成 [SSH 转发与就绪检查](qdrant-ubuntu.md#tunnel) 后进入窗口 B。转发端口为 Qdrant `16333`、Ollama `21434`。
+- **本机**　执行下方命令。示例配置连接本机 Qdrant `6333` 和 Ollama `11434`。使用 Ollama 时确保服务已启动，并保留示例中的地址，否则 Profile 默认连接 `21434`。
 
 ```powershell
-Set-Location 'D:\project\booklore'
-. .\local\windows-dev\use-utf8.ps1
 wslc start booklore-dev-db
 wslc start booklore-qdrant
-wslc ps
 ```
 
-确认 MariaDB 和 Qdrant 就绪。三条命令依次应输出 `True`、`200` 和 `True`。
+**窗口 B**　运行 `.\local\windows-dev\start-api.ps1`。没有本地脚本时执行以下命令。
 
 ```powershell
-Test-NetConnection 127.0.0.1 -Port 3366 -InformationLevel Quiet
-(Invoke-WebRequest 'http://127.0.0.1:6333/readyz' -UseBasicParsing).StatusCode
-Test-NetConnection 127.0.0.1 -Port 6334 -InformationLevel Quiet
+$configUri = ([uri](Resolve-Path '.\local\windows-dev\application-windows.properties').Path).AbsoluteUri
+Set-Location .\booklore-api
+.\gradlew.bat bootRun "--args=--spring.config.additional-location=$configUri"
 ```
 
-### 后端和前端
-
-另开一个 PowerShell 窗口启动后端，让进程留在该窗口。
+**窗口 C**　运行 `.\local\windows-dev\start-ui.ps1`。没有本地脚本时执行以下命令。
 
 ```powershell
-Set-Location 'D:\project\booklore'
-.\local\windows-dev\start-api.ps1
+$proxy = (Resolve-Path '.\local\windows-dev\proxy.conf.json').Path
+Set-Location .\booklore-ui
+npm.cmd run start -- --host localhost --port 4200 --build-target 'booklore:build:production,development' --proxy-config $proxy
 ```
 
-再开一个 PowerShell 窗口启动前端，然后打开 [BookLore 开发页面](http://localhost:4200)。
+## 验收与关闭
+
+另开 PowerShell 运行 `.\scripts\watch-rag.ps1` 查看本轮索引、每本书的分块进度和重试次数，按 `Ctrl+C` 只退出监控。已有配置需在本地 properties 中加上 `RAG_PROGRESS_FILE=../local/windows-dev/rag-progress.json` 并在下次启动后端时生效。快照只用于显示进度。
+
+回到窗口 A，通过前端代理检查后端，预期输出 `UP`。
 
 ```powershell
-Set-Location 'D:\project\booklore'
-.\local\windows-dev\start-ui.ps1
+(Invoke-RestMethod 'http://localhost:4200/api/v1/healthcheck').data.status
 ```
 
-## 验证 BookLore
+打开 [BookLore](http://localhost:4200)。验证问答时，等目标文件索引状态为 `READY`，用书中内容提问，点击引用确认章节和原文高亮。
 
-在数据库窗口或其他空闲窗口检查后端，预期输出 `UP`。前端打开 `http://localhost:4200`，登录后查看开发书库。Qdrant 的 REST 和 gRPC 就绪检查在上面的数据库启动步骤执行。
-
-```powershell
-(Invoke-RestMethod 'http://127.0.0.1:6061/api/v1/healthcheck').data.status
-```
-
-## 关闭
-
-先在前端窗口按 `Ctrl+C`，再在后端窗口按 `Ctrl+C`。若批处理要求确认，输入 `Y`。随后回到数据库窗口，按 Qdrant、MariaDB 的顺序停止这两个开发容器。
+关闭时依次在窗口 C、B 按 `Ctrl+C`，再在窗口 A 停止本次启动的容器。腾讯云模式只停本地数据库，最后在隧道窗口按 `Ctrl+C`。
 
 ```powershell
+# 仅本机模式
 wslc stop booklore-qdrant
 wslc stop booklore-dev-db
-wslc ps
 ```
 
-当两个开发容器都已从运行列表消失，检查这套开发环境的五个端口。无输出表示端口都已释放。
+## 修改 RAG 代码后再运行
+
+保持 `RUN_LOCAL_QDRANT_TESTS` 和 `RUN_LIVE_BOOKLORE_RAG` 未设置，从仓库根目录运行离线测试。
 
 ```powershell
-Get-NetTCPConnection -State Listen -LocalPort 4200,6061,6333,6334,3366 -ErrorAction SilentlyContinue
+.\booklore-api\gradlew.bat -p .\booklore-api test --tests 'org.booklore.service.rag.*' -x jacocoTestReport
 ```

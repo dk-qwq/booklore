@@ -37,10 +37,11 @@ class RagIndexLifecycleTest {
     private final BookRepository books = mock(BookRepository.class);
     private final RagIndexStateRepository states = mock(RagIndexStateRepository.class);
     private final EpubChunkExtractor extractor = mock(EpubChunkExtractor.class);
-    private final GeminiEmbeddingService embeddings = mock(GeminiEmbeddingService.class);
+    private final EmbeddingService embeddings = mock(EmbeddingService.class);
     private final QdrantChunkStore store = mock(QdrantChunkStore.class);
     private final RagIndexService service = new RagIndexService(files, books, states, extractor, embeddings,
-            store, new TransactionTemplate(mock(PlatformTransactionManager.class)), new ObjectMapper());
+            store, new TransactionTemplate(mock(PlatformTransactionManager.class)), new ObjectMapper(),
+            RagTestProperties.ollama("http://localhost:1"));
 
     private final Map<Long, RagIndexStateEntity> rows = new ConcurrentHashMap<>();
     @TempDir Path dir;
@@ -71,13 +72,63 @@ class RagIndexLifecycleTest {
             return null;
         }).when(states).deleteByBookFileId(anyLong());
         when(extractor.extract(path)).thenReturn(List.of(new EpubChunk(0, "text", null)));
-        when(embeddings.embedDocument("book.epub", "text")).thenReturn(List.of(1f));
+        when(embeddings.embedDocuments("book.epub", List.of("text"))).thenReturn(List.of(List.of(1f)));
         when(store.countChunks(eq(1L), anyString())).thenReturn(1L);
     }
 
     @AfterEach
     void shutdown() {
         service.close();
+    }
+
+    @Test
+    void snapshotSeparatesOldRowsFromThisRunAndCountsOnlyAcknowledgedBatches() throws IOException {
+        Path snapshot = dir.resolve("progress.json");
+        var mapper = new ObjectMapper();
+        ReflectionTestUtils.setField(service, "progressFile", snapshot.toString());
+        rows.put(2L, RagIndexStateEntity.builder().bookFileId(2L).status(RagIndexStatus.FAILED).build());
+        rows.put(3L, RagIndexStateEntity.builder().bookFileId(3L).status(RagIndexStatus.INDEXING).build());
+        when(files.findAllBookFileIdsByType(BookFileType.EPUB)).thenReturn(List.of(1L, 2L, 3L));
+        when(extractor.extract(path)).thenReturn(IntStream.range(0, 5)
+                .mapToObj(i -> new EpubChunk(i, "text", null)).toList());
+        when(store.countChunks(eq(1L), anyString())).thenReturn(5L);
+        when(embeddings.embedDocuments(eq("book.epub"), anyList())).thenAnswer(call -> {
+            RagHttpRetry.ON_RETRY.get().run();
+            return List.of(List.of(1f));
+        });
+        var observed = new java.util.concurrent.CopyOnWriteArrayList<tools.jackson.databind.JsonNode>();
+        doAnswer(invocation -> {
+            observed.add(mapper.readTree(Files.readAllBytes(snapshot)));
+            return null;
+        }).when(store).upsertChunks(any(), anyList(), anyList());
+        service.syncAll();
+        service.close();
+        assertEquals(2, observed.size());
+        var first = observed.getFirst();
+        assertEquals(1, first.required("fileId").asInt());
+        assertEquals(5, first.required("totalChunks").asInt());
+        assertEquals(0, first.required("chunks").asInt());
+        assertEquals(1, first.required("previousFailures").asInt());
+        assertEquals(1, first.required("interrupted").asInt());
+        assertEquals(4, observed.getLast().required("chunks").asInt());
+        var done = mapper.readTree(Files.readAllBytes(snapshot));
+        assertEquals("COMPLETE", done.required("phase").asString());
+        assertEquals(2, done.required("retries").asInt());
+        assertFalse(done.has("fileId"));
+        assertEquals(1, done.required("changed").asInt());
+        assertEquals(2, done.required("failed").asInt());
+        assertEquals("[2,3]", done.required("failedIds").toString());
+        assertEquals(0, done.required("previousFailures").asInt());
+        assertEquals(0, done.required("interrupted").asInt());
+    }
+
+    @Test
+    void missingMonitorDirectoryDoesNotPreventPublication() {
+        ReflectionTestUtils.setField(service, "progressFile", dir.resolve("missing/progress.json").toString());
+        when(files.findAllBookFileIdsByType(BookFileType.EPUB)).thenReturn(List.of(1L));
+        service.syncAll();
+        service.close();
+        assertEquals(RagIndexStatus.READY, rows.get(1L).getStatus());
     }
 
     @Test
@@ -102,19 +153,44 @@ class RagIndexLifecycleTest {
         assertNull(state.getPendingRevision());
         assertEquals(1, state.getChunkCount());
         assertFalse(service.indexIfChanged(1L));
-        verify(embeddings).embedDocument("book.epub", "text");
+        verify(embeddings).embedDocuments("book.epub", List.of("text"));
         verify(store).upsertChunks(any(), anyList(), eq(List.of(List.of(1f))));
     }
 
     @Test
-    void writesFinalPartialBatch() {
-        var chunks = IntStream.range(0, 33).mapToObj(i -> new EpubChunk(i, "text", null)).toList();
+    void overlapsTwoEmbeddingRequestsAndWritesInOrderIncludingPartialBatch() {
+        var chunks = IntStream.range(0, 9).mapToObj(i -> new EpubChunk(i, "text" + i, null)).toList();
         when(extractor.extract(path)).thenReturn(chunks);
-        when(store.countChunks(eq(1L), anyString())).thenReturn(33L);
-        assertEquals(33, service.indexFile(1L));
-        var order = inOrder(store);
-        order.verify(store).upsertChunks(any(), eq(chunks.subList(0, 32)), argThat(v -> v.size() == 32));
-        order.verify(store).upsertChunks(any(), eq(chunks.subList(32, 33)), argThat(v -> v.size() == 1));
+        when(store.countChunks(eq(1L), anyString())).thenReturn(9L);
+        var firstPair = new java.util.concurrent.CyclicBarrier(2);
+        when(embeddings.embedDocuments(eq("book.epub"), anyList())).thenAnswer(call -> {
+            var texts = call.<List<String>>getArgument(1);
+            if (texts.size() == 4) firstPair.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            return texts.stream().map(t -> List.of(Float.valueOf(t.substring(4)))).toList();
+        });
+        assertEquals(9, service.indexFile(1L));
+        var order = inOrder(embeddings, store);
+        for (int start : List.of(0, 4, 8)) {
+            var batch = chunks.subList(start, Math.min(start + 4, 9));
+            verify(embeddings).embedDocuments("book.epub", batch.stream().map(EpubChunk::text).toList());
+            var vectors = batch.stream().map(c -> List.of((float) c.chunkIndex())).toList();
+            order.verify(store).upsertChunks(any(), eq(batch), eq(vectors));
+        }
+        verifyNoMoreInteractions(embeddings);
+    }
+
+    @Test
+    void failedFinalBatchDoesNotPublishPartialIndex() {
+        var chunks = IntStream.range(0, 5).mapToObj(i -> new EpubChunk(i, "text", null)).toList();
+        when(extractor.extract(path)).thenReturn(chunks);
+        when(embeddings.embedDocuments("book.epub", java.util.Collections.nCopies(4, "text")))
+                .thenReturn(java.util.Collections.nCopies(4, List.of(1f)));
+        var error = new IllegalStateException("last batch failed");
+        when(embeddings.embedDocuments("book.epub", List.of("text"))).thenThrow(error);
+        assertSame(error, assertThrows(IllegalStateException.class, () -> service.indexFile(1L)));
+        verify(store).upsertChunks(any(), eq(chunks.subList(0, 4)), anyList());
+        assertNull(rows.get(1L).getActiveRevision());
+        assertEquals(RagIndexStatus.FAILED, rows.get(1L).getStatus());
     }
 
     @Test
@@ -153,7 +229,7 @@ class RagIndexLifecycleTest {
         var previous = rows.get(1L).getActiveRevision();
         Files.writeString(path, "changed");
         var error = new IllegalStateException("quota");
-        when(embeddings.embedDocument(anyString(), anyString())).thenThrow(error);
+        when(embeddings.embedDocuments(anyString(), anyList())).thenThrow(error);
         assertSame(error, assertThrows(IllegalStateException.class, () -> service.indexFile(1L)));
         var state = rows.get(1L);
         assertEquals(RagIndexStatus.FAILED, state.getStatus());
@@ -185,7 +261,7 @@ class RagIndexLifecycleTest {
         service.syncAll();
         service.close();
         verify(store, times(2)).countChunks(1L, rows.get(1L).getActiveRevision());
-        verify(embeddings).embedDocument("book.epub", "text");
+        verify(embeddings).embedDocuments("book.epub", List.of("text"));
         verify(store, times(2)).deleteRevision(1L, "old");
     }
 
@@ -204,7 +280,7 @@ class RagIndexLifecycleTest {
 
         verify(store, times(3)).listRevisions(1L);
         verify(store, times(3)).deleteRevision(1L, "old");
-        verify(embeddings).embedDocument("book.epub", "text");
+        verify(embeddings).embedDocuments("book.epub", List.of("text"));
     }
 
     @Test

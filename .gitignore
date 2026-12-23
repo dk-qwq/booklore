@@ -43,9 +43,18 @@ local/
 local-scripts/
 
 ### Dev config, books, and data ###
+.env
+.env.*
+!.env.example
+!.env.*.example
+application-windows.properties
+application-windows.yaml
+application-windows.yml
+application-local.properties
+application-local.yaml
+application-local.yml
+credentials.json
 booklore-ui/test-results/
-booklore-api/src/main/resources/application-local.yaml
 booklore-api/docs
 /shared/
 demo-books/
-/docs/booklore-rag-api.md

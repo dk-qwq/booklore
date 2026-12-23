@@ -4,7 +4,9 @@ import com.google.genai.Client;
 import com.google.genai.types.ContentEmbedding;
 import com.google.genai.types.EmbedContentConfig;
 import jakarta.annotation.PreDestroy;
+import org.booklore.config.RagProperties;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 
@@ -12,24 +14,42 @@ import java.util.List;
 
 @Service
 @Lazy
-public class GeminiEmbeddingService {
-    static final String MODEL = "gemini-embedding-2";
-    static final int DIMENSIONS = 768;
-
-    private static final EmbedContentConfig CONFIG =
-            EmbedContentConfig.builder().outputDimensionality(DIMENSIONS).build();
-
+@ConditionalOnProperty(
+        prefix = "rag.embedding",
+        name = "provider",
+        havingValue = "gemini"
+)
+public class GeminiEmbeddingService implements EmbeddingService {
+    private final String MODEL;
+    private final int DIMENSIONS;
+    private final EmbedContentConfig CONFIG;
     private final Client client;
 
-    public GeminiEmbeddingService(@Value("${GOOGLE_API_KEY}") String googleApiKey) {
+    public GeminiEmbeddingService(
+            RagProperties ragProperties,
+            @Value("${GOOGLE_API_KEY}") String googleApiKey) {
+
+        MODEL = ragProperties.embedding().model();
+        DIMENSIONS = ragProperties.embedding().dimensions();
+        CONFIG = EmbedContentConfig.builder()
+                .outputDimensionality(DIMENSIONS).build();
+
         client = Client.builder().apiKey(googleApiKey).build();
     }
 
-    public List<Float> embedDocument(String bookTitle, String chunkText) {
+    private List<Float> embedDocument(String bookTitle, String chunkText) {
         String title = (bookTitle == null || bookTitle.isEmpty()) ? "none" : bookTitle;
         return embed("title: " + title + " | text: " + chunkText);
     }
 
+    @Override
+    public List<List<Float>> embedDocuments(String bookTitle, List<String> texts) {
+        return texts.stream()
+                .map(t -> embedDocument(bookTitle, t))
+                .toList();
+    }
+
+    @Override
     public List<Float> embedQuery(String query) {
         return embed("task: search result | query: " + query);
     }

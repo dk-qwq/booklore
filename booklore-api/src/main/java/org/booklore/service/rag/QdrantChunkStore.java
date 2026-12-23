@@ -1,18 +1,26 @@
 package org.booklore.service.rag;
 
+import jakarta.annotation.PreDestroy;
+import org.apache.hc.client5.http.config.ConnectionConfig;
+import org.apache.hc.client5.http.config.RequestConfig;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.core5.util.TimeValue;
+import org.apache.hc.core5.util.Timeout;
+import org.booklore.config.RagProperties;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.http.client.HttpComponentsClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.PropertyNamingStrategies;
 
-import java.net.http.HttpClient;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -24,23 +32,46 @@ import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 @Service
-public class QdrantChunkStore {
-    private static final int DIMENSIONS = 768;
+public class QdrantChunkStore implements AutoCloseable {
+    private final int DIMENSIONS;
     private static final String DISTANCE = "Cosine";
     private static final int PAGE_SIZE = 128;
+    private final String collection;
     private static final Pattern WHITESPACE = Pattern.compile("[\\s\\p{Z}\\u200B]+");
 
     private final RestClient restClient;
+    private final CloseableHttpClient client;
     private final ObjectMapper mapper;
     private boolean initialized;
 
     public QdrantChunkStore(ObjectMapper objectMapper,
+                            RagProperties ragProperties,
                             @Value("${QDRANT_URL:http://localhost:6333}") String baseUrl,
-                            @Value("${QDRANT_COLLECTION:book_chunks_v1}") String collection,
                             @Value("${QDRANT_API_KEY:}") String apiKey) {
-        var client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
-        var factory = new JdkClientHttpRequestFactory(client);
-        factory.setReadTimeout(Duration.ofSeconds(30));
+
+        DIMENSIONS = ragProperties.embedding().dimensions();
+        collection = ragProperties.qdrant().collection();
+
+        // Apache classic uses HTTP/1.1. Expire pooled connections before the server's ~5s idle limit.
+        var pool = PoolingHttpClientConnectionManagerBuilder.create()
+                .setMaxConnTotal(10)
+                .setMaxConnPerRoute(5)
+                .setDefaultConnectionConfig(ConnectionConfig.custom()
+                        .setConnectTimeout(Timeout.ofSeconds(5))
+                        .setValidateAfterInactivity(TimeValue.ofSeconds(1))
+                        .build())
+                .build();
+        client = HttpClients.custom()
+                .setConnectionManager(pool)
+                .setDefaultRequestConfig(RequestConfig.custom()
+                        .setConnectionRequestTimeout(Timeout.ofSeconds(5))
+                        .setResponseTimeout(Timeout.ofSeconds(30))
+                        .build())
+                .setKeepAliveStrategy((response, context) -> TimeValue.ofSeconds(2))
+                .disableAutomaticRetries()
+                .disableRedirectHandling()
+                .build();
+        var factory = new HttpComponentsClientHttpRequestFactory(client);
         var builder = RestClient.builder().baseUrl(baseUrl + "/collections/" + collection)
                 .requestFactory(factory);
         if (!apiKey.isBlank()) {
@@ -51,10 +82,31 @@ public class QdrantChunkStore {
         this.mapper = objectMapper.rebuild().propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE).build();
     }
 
+    @Override
+    @PreDestroy
+    public void close() throws IOException {
+        client.close();
+    }
+
     private JsonNode call(HttpMethod method, String path, Object body) {
+        // Reads and deterministic point/index upserts are replayable. Never replay collection
+        // creation or filter deletes after an ambiguous response.
+        byte[] bytes = body == null ? null : mapper.writeValueAsBytes(body);
+        boolean replayable = switch (path) {
+            case "/points/query", "/points/count", "/points/scroll" -> method == HttpMethod.POST;
+            case "/points?wait=true", "/index?wait=true" -> method == HttpMethod.PUT;
+            default -> method == HttpMethod.GET;
+        };
+        if (!replayable) {
+            return send(method, path, bytes);
+        }
+        return RagHttpRetry.execute("Qdrant " + method + " " + path, () -> send(method, path, bytes));
+    }
+
+    private JsonNode send(HttpMethod method, String path, byte[] body) {
         var request = restClient.method(method).uri(path).accept(MediaType.APPLICATION_JSON);
         if (body != null) {
-            request.contentType(MediaType.APPLICATION_JSON).body(mapper.writeValueAsBytes(body));
+            request.contentType(MediaType.APPLICATION_JSON).body(body);
         }
         JsonNode response = request.retrieve().body(JsonNode.class);
         if (response == null || !"ok".equals(response.path("status").asString(""))
@@ -118,7 +170,7 @@ public class QdrantChunkStore {
     private record Point(UUID id, Payload payload, List<Float> vector) {
     }
 
-    private static void validateVector(List<Float> vector) {
+    private void validateVector(List<Float> vector) {
         if (vector == null || vector.size() != DIMENSIONS
                 || vector.stream().anyMatch(value -> value == null || !Float.isFinite(value))) {
             throw new IllegalArgumentException("Expected " + DIMENSIONS + " finite vector components");
@@ -142,6 +194,7 @@ public class QdrantChunkStore {
             points.add(new Point(id, payload, vectors.get(i)));
         }
         initializeIfNeeded();
+        // A dropped response can follow a successful write. Reuse the same point IDs and vectors.
         write(HttpMethod.PUT, "/points", Map.of("points", points));
     }
 

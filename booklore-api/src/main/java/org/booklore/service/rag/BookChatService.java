@@ -1,6 +1,5 @@
 package org.booklore.service.rag;
 
-import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import org.booklore.config.security.annotation.CheckLibraryAccess;
 import org.booklore.config.security.service.AuthenticationService;
@@ -37,7 +36,7 @@ import java.util.stream.Collectors;
 public class BookChatService {
     private final QdrantChunkStore chunkStore;
     private final RagIndexStateRepository stateRepository;
-    private final GeminiEmbeddingService embeddingService;
+    private final EmbeddingService embeddingService;
     private final DeepSeekChatClient chatClient;
     private final BookRepository bookRepository;
     private final AuthenticationService authenticationService;
@@ -145,11 +144,11 @@ public class BookChatService {
         return result;
     }
 
-    private Map<Long, PublishedFile> publishedFiles(long librarayId, List<StoredChunk> chunks) {
+    private Map<Long, PublishedFile> publishedFiles(long libraryId, List<StoredChunk> chunks) {
         var bookIds = chunks.stream().map(StoredChunk::bookId).collect(Collectors.toSet());
         var fileIds = chunks.stream().map(StoredChunk::bookFileId).collect(Collectors.toSet());
         List<BookEntity> books = bookRepository.findAllWithMetadataByIds(bookIds)
-                .stream().filter(b -> b.getLibrary().getId().equals(librarayId))
+                .stream().filter(b -> b.getLibrary().getId().equals(libraryId))
                 .toList();
         var user = authenticationService.getAuthenticatedUser();
         if (!user.getPermissions().isAdmin()) {
@@ -157,7 +156,7 @@ public class BookChatService {
         }
 
         var states = stateRepository.findByBookFileIdIn(fileIds).stream()
-                .filter(s -> s.getLibraryId().equals(librarayId))
+                .filter(s -> s.getLibraryId().equals(libraryId))
                 .filter(s -> s.getStatus() == RagIndexStatus.READY)
                 .collect(Collectors.toMap(RagIndexStateEntity::getBookFileId, s -> s));
 

@@ -29,7 +29,7 @@ class GeminiEmbeddingServiceTest {
     @BeforeEach
     void setUp() {
         models = mockConstruction(Models.class);
-        service = new GeminiEmbeddingService("test-key");
+        service = new GeminiEmbeddingService(RagTestProperties.gemini("test"), "test-key");
     }
 
     @AfterEach
@@ -46,9 +46,11 @@ class GeminiEmbeddingServiceTest {
     void distinguishesDocumentAndQueryInputsAndRequestsQdrantDimensions() {
         var api = models.constructed().getFirst();
         var vector = Collections.nCopies(768, 0.25f);
-        when(api.embedContent(anyString(), anyString(), any(EmbedContentConfig.class))).thenReturn(embedding(vector));
+        var second = Collections.nCopies(768, 0.5f);
+        when(api.embedContent(anyString(), anyString(), any(EmbedContentConfig.class)))
+                .thenReturn(embedding(vector), embedding(second), embedding(vector));
 
-        assertThat(service.embedDocument("Alice", "Rabbit")).isEqualTo(vector);
+        assertThat(service.embedDocuments("Alice", List.of("Rabbit", "Alice"))).containsExactly(vector, second);
         assertThat(service.embedQuery("watch")).isEqualTo(vector);
 
         verify(api).embedContent(eq("gemini-embedding-2"), eq("title: Alice | text: Rabbit"),
@@ -64,7 +66,7 @@ class GeminiEmbeddingServiceTest {
 
         assertThatThrownBy(() -> service.embedQuery("watch"))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("no embedding");
-        assertThatThrownBy(() -> service.embedDocument(null, "Rabbit"))
+        assertThatThrownBy(() -> service.embedDocuments(null, List.of("Rabbit")))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("768");
     }
 }

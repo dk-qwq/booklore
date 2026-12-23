@@ -1,0 +1,12 @@
+rag:
+  embedding:
+    provider: ollama
+    model: qwen3-embedding:0.6b
+    dimensions: 1024
+    batch-size: 4
+    concurrency: 2
+    base-url: ${OLLAMA_BASE_URL:http://localhost:21434}
+    keep-alive: 30m
+    timeout: 120s
+  qdrant:
+    collection: book_chunks_qwen3_v1

@@ -43,7 +43,7 @@ class BookChatFlowTest {
     private static final String SOURCE = CHAT + "/sources/{id}";
     private final QdrantChunkStore store = mock();
     private final RagIndexStateRepository states = mock();
-    private final GeminiEmbeddingService embeddings = mock();
+    private final EmbeddingService embeddings = mock();
     private final DeepSeekChatClient model = mock();
     private final ContentRestrictionService restrictions = mock();
     private final UUID id = UUID.randomUUID();

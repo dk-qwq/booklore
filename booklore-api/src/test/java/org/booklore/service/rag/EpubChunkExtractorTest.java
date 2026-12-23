@@ -3,6 +3,7 @@ package org.booklore.service.rag;
 import io.documentnode.epub4j.domain.Book;
 import io.documentnode.epub4j.domain.Resource;
 import io.documentnode.epub4j.epub.EpubWriter;
+import org.booklore.config.RagProperties;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -18,7 +19,22 @@ class EpubChunkExtractorTest {
     @TempDir
     Path tempDir;
 
-    private final EpubChunkExtractor extractor = new EpubChunkExtractor();
+    @Test
+    void overlappingChunksKeepUnicodeBoundariesAndLocatorOffsets() throws IOException {
+        String text = "甲".repeat(448) + "📖".repeat(64) + "乙".repeat(448) + "丙".repeat(140);
+        var chunks = extract("<p>" + text + "</p>", new RagProperties.Chunking(512, 64));
+        assertEquals(3, chunks.size());
+        int[] starts = {0, 448, 896};
+        int[] ends = {512, 960, 1100};
+        for (int i = 0; i < chunks.size(); i++) {
+            var chunk = chunks.get(i);
+            var locator = chunk.locator();
+            assertEquals(text.offsetByCodePoints(0, starts[i]), locator.startOffset());
+            assertEquals(text.offsetByCodePoints(0, ends[i]), locator.endOffset());
+            assertEquals(text.substring(locator.startOffset(), locator.endOffset()), chunk.text());
+            assertTrue(chunk.text().contains(locator.anchorText()));
+        }
+    }
 
     @Test
     void eachPieceUsesItsOwnAnchorAndTheCorrectOccurrenceInTheParagraph() throws IOException {
@@ -83,6 +99,12 @@ class EpubChunkExtractorTest {
     }
 
     private List<EpubChunk> extract(String body) throws IOException {
+        return extract(body, new RagProperties.Chunking(800, 0));
+    }
+
+    private List<EpubChunk> extract(String body, RagProperties.Chunking chunking) throws IOException {
+        var props = RagTestProperties.gemini("test");
+        var extractor = new EpubChunkExtractor(new RagProperties(props.embedding(), chunking, props.qdrant()));
         Book book = new Book();
         book.getMetadata().addTitle("Locator test");
         String xhtml = """

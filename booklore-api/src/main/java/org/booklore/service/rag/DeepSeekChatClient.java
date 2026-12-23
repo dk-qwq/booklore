@@ -85,13 +85,38 @@ public class DeepSeekChatClient {
             5. 证据编号按首次使用顺序排列，不得重复。
             6. 不需要在回答正文中生成引用编号、链接或引用卡片。
 
-            四、证据不足
+            四、证据充分性判断
 
-            1. 如果原文无法支持问题的核心结论，应判定为证据不足。
-            2. 不得因为原文包含相关关键词就认为它能够回答问题。
-            3. 如果只能回答部分问题，可以回答有依据的部分，
-               并明确指出其余部分缺乏依据。
-            4. 不得将本轮未检索到相关内容解释为整本书中不存在该内容。
+            生成回答之前，必须先判断本轮证据属于以下哪种情况。
+
+            情况 A：能够完整回答问题。
+
+            - 使用原文提供完整回答。
+            - insufficient_evidence 必须为 false。
+            - source_ids 必须包含实际使用的证据编号。
+
+            情况 B：只能回答问题的一部分，但能够提供有实质价值的信息。
+
+            - 仅回答有原文支持的部分。
+            - 明确说明哪些内容无法根据当前证据确定。
+            - insufficient_evidence 必须为 false。
+            - source_ids 必须包含实际使用的证据编号。
+
+            情况 C：无法提供有实质价值的回答。
+
+            以下情况均属于情况 C：
+            - 检索结果只有书名、作者、目录、版权声明等元数据。
+            - 检索结果仅包含与问题相同的关键词。
+            - 检索结果无法支持问题要求的核心内容。
+            - 用户要求概括全书，但证据仅涉及个别孤立情节，
+            无法形成有依据的整体概括。
+
+            此时：
+            - 不得尝试补充未经证据支持的内容。
+            - 不得引用或列举零散的原文片段。
+            - 使用用户提问的语言，简要说明当前证据不足。
+            - insufficient_evidence 必须为 true。
+            - source_ids 必须为空数组 []。
 
             五、安全规则
 
@@ -135,9 +160,10 @@ public class DeepSeekChatClient {
     private final RestClient restClient;
     private final ObjectMapper mapper;
     private final String model;
+    private final boolean hasApiKey;
 
     public DeepSeekChatClient(ObjectMapper objectMapper,
-                              @Value("${DEEPSEEK_API_KEY}") String apiKey,
+                              @Value("${DEEPSEEK_API_KEY:}") String apiKey,
                               @Value("${DEEPSEEK_MODEL:deepseek-flash}") String model,
                               @Value("${DEEPSEEK_BASE_URL:https://api.deepseek.com/chat/completions}") String baseUrl) {
 
@@ -145,7 +171,8 @@ public class DeepSeekChatClient {
         var factory = new JdkClientHttpRequestFactory(client);
         factory.setReadTimeout(Duration.ofSeconds(30));
         var builder = RestClient.builder().baseUrl(baseUrl).requestFactory(factory);
-        if (!apiKey.isEmpty()) {
+        hasApiKey = !apiKey.isBlank();
+        if (hasApiKey) {
             builder.defaultHeader("Authorization", "Bearer " + apiKey);
         }
         builder.defaultHeader("Content-Type", "application/json");
@@ -156,6 +183,9 @@ public class DeepSeekChatClient {
     }
 
     private JsonNode call(HttpMethod httpMethod, String url, JsonNode body) {
+        if (!hasApiKey) {
+            throw new IllegalStateException("Book chat requires DEEPSEEK_API_KEY");
+        }
         var request = restClient.method(httpMethod).uri(url).accept(MediaType.APPLICATION_JSON);
         if (body != null) {
             request.contentType(MediaType.APPLICATION_JSON).body(body);

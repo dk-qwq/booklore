@@ -1,0 +1,11 @@
+[
+  {
+    "context": ["/api/**", "/actuator/**", "/opds", "/opds/**", "/komga", "/komga/**", "/kobo/**", "/koreader/**"],
+    "target": "http://127.0.0.1:6061"
+  },
+  {
+    "context": ["/ws"],
+    "target": "http://127.0.0.1:6061",
+    "ws": true
+  }
+]

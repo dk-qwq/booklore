@@ -81,6 +81,11 @@ spring:
     enabled: true
     locations: classpath:db/migration
 
+  profiles:
+    default: ollama
+    group:
+      dev: ollama
+
 springdoc:
   api-docs:
     enabled: false
@@ -98,3 +103,8 @@ logging:
     org.quartz.simpl.RAMJobStore: WARN
     org.hibernate.orm.connections.pooling: WARN
     org.springframework.security.config.annotation.authentication.configuration.InitializeUserDetailsBeanManagerConfigurer: ERROR
+
+rag:
+  chunking:
+    chunk-size: 512
+    overlap: 64

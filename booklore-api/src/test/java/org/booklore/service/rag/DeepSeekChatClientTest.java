@@ -50,6 +50,14 @@ class DeepSeekChatClientTest {
     }
 
     @Test
+    void missingKeyStopsChatBeforeSendingEvidence() {
+        var client = new DeepSeekChatClient(mapper, " ", "test-model", "http://127.0.0.1:1");
+        assertThatThrownBy(() -> client.generateAnswer("question", List.of(), List.of()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("DEEPSEEK_API_KEY");
+    }
+
+    @Test
     void rewritesOnlyFollowUpsAndKeepsHistoryInOrder() throws IOException {
         var client = respondWith("白兔拿出了什么？");
         assertThat(client.rewriteQuery("谁跑过去了？", List.of())).isEqualTo("谁跑过去了？");

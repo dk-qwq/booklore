@@ -1,5 +1,6 @@
 package org.booklore.service.rag;
 
+import org.booklore.config.RagProperties;
 import org.booklore.util.epub.EpubContentReader;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
@@ -19,15 +20,19 @@ import java.util.regex.Pattern;
 
 @Component
 public class EpubChunkExtractor {
-    static final int MAX_CHUNK_CHARS = 800;
-    private static final int MIN_CHUNK_CHARS = 200;
     private static final int ANCHOR_MIN = 24;
     private static final int ANCHOR_MAX = 80;
     private static final int CONTEXT_CHARS = 40;
     private static final int MAX_TITLE_CHARS = 120;
 
+    private final RagProperties.Chunking chunking;
+
     private static final Pattern WORD = Pattern.compile("[^\\s\\p{Z}\\u200B]+");
     private static final Pattern ONLY_NUMBERING = Pattern.compile("[\\dIVXLCivxlc\\s.\\-–—]+");
+
+    public EpubChunkExtractor(RagProperties ragProperties) {
+        chunking = ragProperties.chunking();
+    }
 
     public List<EpubChunk> extract(Path epubPath) {
         Objects.requireNonNull(epubPath, "epubPath");
@@ -131,23 +136,45 @@ public class EpubChunkExtractor {
         while (start < text.length()) {
             int end = chunkEnd(text, start);
             int contentEnd = text.charAt(end - 1) == ' ' ? end - 1 : end;
-            pieces.add(new Span(start, contentEnd));
-            start = end;
-            if (start < text.length() && text.charAt(start) == ' ') {
-                start++;
+
+            if (contentEnd <= start) {
+                start = end;
+                continue;
             }
+
+            pieces.add(new Span(start, contentEnd));
+            if (end == text.length()) {
+                break;
+            }
+
+            int length = text.codePointCount(start, contentEnd);
+            int overlap = Math.min(chunking.overlap(), length - 1);
+
+            int next = text.offsetByCodePoints(contentEnd, -overlap);
+
+
+            while (next < text.length() && text.charAt(next) == ' ') {
+                next++;
+            }
+            start = next;
         }
         return pieces;
     }
 
     private int chunkEnd(String text, int start) {
+
+        int minChunkChars = Math.max(
+                chunking.overlap(),
+                Math.min(200, chunking.chunkSize() - 1)
+        );
+
         int lastSentence = -1;
         int lastSpace = -1;
         int end = start;
-        for (int count = 1; count <= MAX_CHUNK_CHARS && end < text.length(); count++) {
+        for (int count = 1; count <= chunking.chunkSize() && end < text.length(); count++) {
             int codePoint = text.codePointAt(end);
             end += Character.charCount(codePoint);
-            if (count <= MIN_CHUNK_CHARS) {
+            if (count <= minChunkChars) {
                 continue;
             }
             if (".。!！?？".indexOf(codePoint) >= 0) {
@@ -241,7 +268,8 @@ public class EpubChunkExtractor {
         return "阅读顺序第 " + (spineIndex + 1) + " 节";
     }
 
-    private record Paragraph(String text, BitSet breaks) {}
+    private record Paragraph(String text, BitSet breaks) {
+    }
 
     private record Span(int start, int end) {
         String slice(String text) {

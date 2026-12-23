@@ -3,6 +3,7 @@ package org.booklore.service.rag;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.booklore.config.RagProperties;
 import org.booklore.model.entity.BookEntity;
 import org.booklore.model.entity.BookFileEntity;
 import org.booklore.model.entity.RagIndexStateEntity;
@@ -28,6 +29,8 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -39,20 +42,23 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Lazy
 @RequiredArgsConstructor
 public class RagIndexService {
-    private static final String CHUNK_VERSION = "epub-v2";
-    private static final int BATCH_SIZE = 32;
+    private static final String CHUNK_VERSION = "epub-v3";
 
     private final BookFileRepository fileRepository;
     private final BookRepository bookRepository;
     private final RagIndexStateRepository stateRepository;
     private final EpubChunkExtractor extractor;
-    private final GeminiEmbeddingService embeddingService;
+    private final EmbeddingService embeddingService;
     private final QdrantChunkStore chunkStore;
     private final TransactionTemplate transactions;
     private final ObjectMapper objectMapper;
+    private final RagProperties ragProperties;
 
     @Value("${RAG_ONLY_BOOK_FILE_ID:#{null}}")
     private Long onlyBookFileId;
+
+    @Value("${RAG_PROGRESS_FILE:}")
+    private String progressFile;
 
     private boolean inScope(long bookFileId) {
         return onlyBookFileId == null || onlyBookFileId == bookFileId;
@@ -132,13 +138,15 @@ public class RagIndexService {
     }
 
     private String computeRevision(long libraryId, long bookId, String title, String fileHash) {
+        var e = ragProperties.embedding();
+        var c = ragProperties.chunking();
         var inputs = List.of(
                 fileHash,
                 bookId,
                 libraryId,
                 title,
-                GeminiEmbeddingService.MODEL,
-                GeminiEmbeddingService.DIMENSIONS,
+                e.provider(), e.model(), e.dimensions(),
+                c.chunkSize(), c.overlap(),
                 CHUNK_VERSION
         );
 
@@ -164,6 +172,10 @@ public class RagIndexService {
     }
 
     private IndexResult doIndex(long bookFileId) {
+        return doIndex(bookFileId, null);
+    }
+
+    private IndexResult doIndex(long bookFileId, RagSyncProgress progress) {
         if (!inScope(bookFileId)) {
             throw new IllegalArgumentException("File outside configured RAG indexing scope");
         }
@@ -187,7 +199,7 @@ public class RagIndexService {
         int count;
 
         try {
-            count = writeChunks(source);
+            count = writeChunks(source, progress);
             publish(source, count);
         } catch (RuntimeException e) {
             try {
@@ -206,20 +218,49 @@ public class RagIndexService {
         return doIndex(bookFileId).chunkCount();
     }
 
-    private int writeChunks(IndexSource source) {
+    private int writeChunks(IndexSource source, RagSyncProgress progress) {
         List<EpubChunk> chunks = extractor.extract(source.path());
 
         if (chunks.isEmpty()) {
             throw new IllegalStateException("No chunks extracted");
         }
 
-        for (int i = 0; i < chunks.size(); i += BATCH_SIZE) {
-            var batch = chunks.subList(i, Math.min(chunks.size(), i + BATCH_SIZE));
-            List<List<Float>> vectors = new ArrayList<>(batch.size());
-            for (EpubChunk chunk : batch) {
-                vectors.add(embeddingService.embedDocument(source.title(), chunk.text()));
+        if (progress != null) progress.extracted(source.path(), chunks.size());
+        var config = ragProperties.embedding();
+        record Batch(List<EpubChunk> chunks, Future<List<List<Float>>> vectors) {}
+        var pending = new ArrayDeque<Batch>();
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            int next = 0;
+            int written = 0;
+            try {
+                while (written < chunks.size()) {
+                    // Limit outstanding batches and commit in source order.
+                    while (next < chunks.size() && pending.size() < config.concurrency()) {
+                        int end = Math.min(next + config.batchSize(), chunks.size());
+                        var batch = chunks.subList(next, end);
+                        var texts = batch.stream().map(EpubChunk::text).toList();
+                        pending.addLast(new Batch(batch, workers.submit(() -> {
+                            if (progress == null) return embeddingService.embedDocuments(source.title(), texts);
+                            // Executor tasks do not inherit the sync thread's scoped values.
+                            return ScopedValue.where(RagHttpRetry.ON_RETRY, progress::retry)
+                                    .call(() -> embeddingService.embedDocuments(source.title(), texts));
+                        })));
+                        next = end;
+                    }
+                    var batch = pending.removeFirst();
+                    chunkStore.upsertChunks(source, batch.chunks(), batch.vectors().get());
+                    written += batch.chunks().size();
+                    if (progress != null) progress.written(written);
+                }
+            } finally {
+                workers.shutdownNow();
             }
-            chunkStore.upsertChunks(source, batch, vectors);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Indexing interrupted", e);
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof RuntimeException cause) throw cause;
+            throw new IllegalStateException("Embedding failed", e.getCause());
         }
 
         long count = chunkStore.countChunks(source.bookFileId(), source.revision());
@@ -542,17 +583,28 @@ public class RagIndexService {
         afterCommit(() -> syncLibrary(libraryId));
     }
 
-    private void doSyncAll() {
+    private void doSyncAll(RagSyncProgress progress) {
         int changed = 0;
         int skipped = 0;
         int failed = 0;
 
         var fileIds = fileRepository.findAllBookFileIdsByType(BookFileType.EPUB);
+        if (progress.enabled()) {
+            var scopedIds = new HashSet<>(fileIds);
+            scopedIds.removeIf(id -> !inScope(id));
+            try {
+                progress.start(scopedIds, stateRepository.findAll());
+            } catch (RuntimeException ex) {
+                log.warn("Cannot load previous RAG progress. Continuing without history", ex);
+                progress.start(scopedIds, List.of());
+            }
+        }
 
         for (Long fileId : fileIds) {
             if (!inScope(fileId)) continue;
+            progress.beginFile(fileId);
             try {
-                var result = doIndex(fileId);
+                var result = doIndex(fileId, progress);
                 if (result.changed()) {
                     changed++;
                 } else {
@@ -562,8 +614,14 @@ public class RagIndexService {
                 log.error("Failed to index file {}", fileId, e);
                 failed++;
             }
+            progress.endFile(changed, skipped, failed, fileId);
+            if (Thread.currentThread().isInterrupted()) {
+                progress.abort();
+                return;
+            }
         }
 
+        int cleanupFailed = 0;
         Set<Long> currentIds = new HashSet<>(fileIds);
 
         var states = stateRepository.findAll();
@@ -574,14 +632,14 @@ public class RagIndexService {
                     removeFileIndex(fileId);
                 } catch (RuntimeException e) {
                     log.error("Failed to remove file {}", fileId, e);
-                    failed++;
+                    cleanupFailed++;
                 }
             }
         }
 
-
-        log.info("RAG sync completed: changed={}, skipped={}, failed={}",
-                changed, skipped, failed);
+        progress.complete(cleanupFailed);
+        log.info("RAG sync completed: changed={}, skipped={}, failed={}, cleanupFailed={}",
+                changed, skipped, failed, cleanupFailed);
     }
 
     private final AtomicBoolean syncScheduled = new AtomicBoolean(false);
@@ -594,7 +652,13 @@ public class RagIndexService {
         try {
             executor.execute(() -> {
                 try {
-                    doSyncAll();
+                    var progress = new RagSyncProgress(progressFile, objectMapper, ragProperties.qdrant().collection());
+                    try {
+                        ScopedValue.where(RagHttpRetry.ON_RETRY, progress::retry).run(() -> doSyncAll(progress));
+                    } catch (RuntimeException e) {
+                        progress.abort();
+                        throw e;
+                    }
                 } catch (RuntimeException e) {
                     log.error("Failed to sync all", e);
                 } finally {

@@ -45,7 +45,9 @@ class LiveRagIntegrationTest {
             config.load(reader);
         }
         var path = root.resolve("demo-books/11.epub");
-        var all = new EpubChunkExtractor().extract(path);
+        String collection = "booklore_live_" + UUID.randomUUID();
+        var props = RagTestProperties.gemini(collection);
+        var all = new EpubChunkExtractor(props).extract(path);
         var target = all.stream().filter(c -> c.text().contains("waistcoat-pocket") && c.text().contains("watch"))
                 .findFirst().orElseThrow();
         var sample = new ArrayList<EpubChunk>();
@@ -83,12 +85,11 @@ class LiveRagIntegrationTest {
         var tx = new TransactionTemplate(mock(PlatformTransactionManager.class));
         var mapper = new JsonMapper();
         String url = "http://localhost:6333";
-        String collection = "booklore_live_" + UUID.randomUUID();
-        var store = new QdrantChunkStore(mapper, url, collection, "");
-        var gemini = new GeminiEmbeddingService(config.getProperty("GOOGLE_API_KEY"));
+        var store = new QdrantChunkStore(mapper, props, url, "");
+        var gemini = new GeminiEmbeddingService(props, config.getProperty("GOOGLE_API_KEY"));
         var deepseek = new DeepSeekChatClient(mapper, config.getProperty("DEEPSEEK_API_KEY"),
                 config.getProperty("DEEPSEEK_MODEL"), "https://api.deepseek.com/chat/completions");
-        var index = new RagIndexService(files, books, states, extractor, gemini, store, tx, mapper);
+        var index = new RagIndexService(files, books, states, extractor, gemini, store, tx, mapper, props);
         var chat = new BookChatService(store, states, gemini, deepseek, books, auth, restrictions, tx);
         try {
             System.out.println("Indexing into " + collection);

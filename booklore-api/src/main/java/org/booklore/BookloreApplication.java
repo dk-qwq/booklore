@@ -1,5 +1,6 @@
 package org.booklore;
 
+import org.booklore.config.RagProperties;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -10,7 +11,10 @@ import org.booklore.config.BookmarkProperties;
 
 @EnableScheduling
 @EnableAsync
-@EnableConfigurationProperties(BookmarkProperties.class)
+@EnableConfigurationProperties({
+        BookmarkProperties.class,
+        RagProperties.class
+})
 @SpringBootApplication
 public class BookloreApplication {
 
