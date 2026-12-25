@@ -5,7 +5,7 @@ rag:
     dimensions: 1024
     batch-size: 4
     concurrency: 2
-    base-url: ${OLLAMA_BASE_URL:http://localhost:21434}
+    base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
     keep-alive: 30m
     timeout: 120s
   qdrant:

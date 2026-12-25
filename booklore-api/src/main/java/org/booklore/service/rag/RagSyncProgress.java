@@ -55,11 +55,27 @@ final class RagSyncProgress {
         previousFailures.remove(id);
         interrupted.remove(id);
         snapshot.put("fileId", id).put("fileName", "").put("fileStartedAt", System.currentTimeMillis());
-        snapshot.put("chunks", 0).put("totalChunks", 0);
+        snapshot.put("reused", 0).put("chunks", 0).put("totalChunks", 0);
+        save("INDEXING");
+    }
+
+    synchronized void summary(Path path, int level, int done, int total, Set<Integer> active) {
+        snapshot.put("fileName", path.getFileName().toString());
+        var summary = snapshot.putObject("summary");
+        summary.put("level", level).put("completed", done).put("total", total);
+        var groups = summary.putArray("active");
+        for (int group : active) groups.add(group);
         save("INDEXING");
     }
 
     void extracted(Path path, int total) {
+        extracted(path, total, 0);
+    }
+
+    void extracted(Path path, int total, int reused) {
+        snapshot.put("reused", reused).put("chunks", reused);
+        snapshot.remove("summary");
+        snapshot.put("embeddingStartedAt", System.currentTimeMillis());
         snapshot.put("fileName", path.getFileName().toString()).put("totalChunks", total);
         save("INDEXING");
     }
@@ -79,6 +95,8 @@ final class RagSyncProgress {
         if (failed > snapshot.path("failed").asInt()) snapshot.withArray("failedIds").add(id);
         snapshot.put("changed", changed).put("skipped", skipped).put("failed", failed);
         snapshot.remove("fileId");
+        snapshot.remove("summary");
+        snapshot.remove("embeddingStartedAt");
         save("RUNNING");
     }
 

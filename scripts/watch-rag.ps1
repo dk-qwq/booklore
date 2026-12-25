@@ -21,6 +21,31 @@ function Format-RagDuration([double]$Seconds) {
     '{0:00}:{1:00}:{2:00}' -f [math]::Floor($span.TotalHours), $span.Minutes, $span.Seconds
 }
 
+$rateSamples = [System.Collections.Generic.Queue[object]]::new()
+function Get-EmbeddingRate($Run) {
+    # Compare completed writes at their snapshot times, independent of polling delay.
+    $key = "$($Run.pid)/$($Run.startedAt)/$($Run.fileId)/$($Run.fileStartedAt)"
+    if ($rateSamples.Count -and $rateSamples.Peek().Key -ne $key) { $rateSamples.Clear() }
+    $time = [long]$Run.updatedAt
+    if (!$rateSamples.Count -and $Run.embeddingStartedAt) {
+        $rateSamples.Enqueue(@{ Key=$key; Time=[long]$Run.embeddingStartedAt; Chunks=[int]$Run.reused })
+    }
+    $last = $rateSamples.ToArray()[-1]
+    if ($last -and ($Run.chunks -lt $last.Chunks -or $time -lt $last.Time)) { $rateSamples.Clear() }
+    if (!$rateSamples.Count -or $last.Chunks -ne $Run.chunks) {
+        $rateSamples.Enqueue(@{ Key=$key; Time=$time; Chunks=$Run.chunks })
+        while ($rateSamples.Count -gt 2 -and $rateSamples.Peek().Time -lt ($time - 120000)) {
+            $rateSamples.Dequeue() | Out-Null
+        }
+    } else {
+        $time = $last.Time
+    }
+    $first = $rateSamples.Peek()
+    if ($time -gt $first.Time -and $Run.chunks -gt $first.Chunks) {
+        ($Run.chunks - $first.Chunks) * 1000.0 / ($time - $first.Time)
+    }
+}
+
 function Format-RagSnapshot($Run, [long]$Now) {
     $phase = $Run.phase
     if ($phase -in 'RUNNING','INDEXING') {
@@ -38,14 +63,24 @@ function Format-RagSnapshot($Run, [long]$Now) {
     if ($phase -eq 'INDEXING') {
         $age = [math]::Max(0, [int](($Now - $Run.updatedAt) / 1000))
         $status = "  #$($Run.fileId) $($Run.fileName)  updated ${age}s ago"
-        if ($Run.totalChunks -gt 0) {
+        if ($Run.summary) {
+            $summary = $Run.summary
+            $active = if ($summary.active.Count) { $summary.active -join ',' } else { '-' }
+            $status += "  SUMMARY level=$($summary.level) groups=[$active] completed=$($summary.completed)/$($summary.total)"
+        } elseif ($Run.totalChunks -gt 0) {
+            $rate = Get-EmbeddingRate $Run
+            $status += '  EMBEDDING'
+            if ($Run.reused) { $status += "  reused=$($Run.reused)" }
             $ratio = $Run.chunks / $Run.totalChunks
             $bars = [int][math]::Floor(20 * $ratio)
             $status += '  [{0}{1}] {2}/{3} ({4:P1})' -f ('#' * $bars), ('-' * (20 - $bars)), $Run.chunks, $Run.totalChunks, $ratio
-            if ($Run.chunks -gt 0 -and $Now -gt $Run.fileStartedAt) {
-                $rate = $Run.chunks * 1000.0 / ($Now - $Run.fileStartedAt)
+            if ($age -gt 120) {
+                $status += '  chunks/s=--  file ETA=-- (stale sample)'
+            } elseif ($rate -gt 0) {
                 $eta = Format-RagDuration (($Run.totalChunks - $Run.chunks) / $rate)
                 $status += '  {0:F2} chunks/s  file ETA={1}' -f $rate, $eta
+            } else {
+                $status += '  chunks/s=--  file ETA=-- (sampling)'
             }
         }
         $status

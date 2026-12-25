@@ -142,6 +142,10 @@ hibernate {
 
 test {
     useJUnitPlatform()
+    def runSplitter = providers.environmentVariable('RUN_RAG_SPLITTER_TESTS').orElse('false')
+    inputs.property('runRagSplitterTests', runSplitter)
+    // The Python environment can change independently of the JVM classpath.
+    outputs.upToDateWhen { runSplitter.get() != 'true' }
     jvmArgs("-XX:+EnableDynamicAgentLoading")
     finalizedBy jacocoTestReport
 }
@@ -155,6 +159,11 @@ jacocoTestReport {
 }
 
 bootRun {
+    // The block characters in banner.txt can be garbled by Windows console code pages.
+    if (System.getProperty('os.name').startsWith('Windows')) {
+        systemProperty 'spring.main.banner-mode', 'off'
+    }
+
     def debug = System.getenv('REMOTE_DEBUG_ENABLED')
     if (debug.equals("true")) { 
         jvmArgs("-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005")

@@ -39,7 +39,7 @@ final class RagHttpRetry {
         }
     }
 
-    private static boolean isTransient(RestClientException ex) {
+    static boolean isTransient(RestClientException ex) {
         if (ex instanceof RestClientResponseException response) {
             return switch (response.getStatusCode().value()) {
                 case 502, 503, 504 -> true;

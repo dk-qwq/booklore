@@ -1,86 +1,25 @@
 package org.booklore.service.rag;
 
-import org.booklore.model.entity.BookEntity;
-import org.booklore.model.entity.BookFileEntity;
 import org.booklore.model.entity.LibraryEntity;
-import org.booklore.model.entity.LibraryPathEntity;
 import org.booklore.model.entity.RagIndexStateEntity;
 import org.booklore.model.enums.BookFileType;
 import org.booklore.model.enums.RagIndexStatus;
-import org.booklore.repository.BookFileRepository;
-import org.booklore.repository.BookRepository;
-import org.booklore.repository.RagIndexStateRepository;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-class RagIndexLifecycleTest {
-    private final BookFileRepository files = mock(BookFileRepository.class);
-    private final BookRepository books = mock(BookRepository.class);
-    private final RagIndexStateRepository states = mock(RagIndexStateRepository.class);
-    private final EpubChunkExtractor extractor = mock(EpubChunkExtractor.class);
-    private final EmbeddingService embeddings = mock(EmbeddingService.class);
-    private final QdrantChunkStore store = mock(QdrantChunkStore.class);
-    private final RagIndexService service = new RagIndexService(files, books, states, extractor, embeddings,
-            store, new TransactionTemplate(mock(PlatformTransactionManager.class)), new ObjectMapper(),
-            RagTestProperties.ollama("http://localhost:1"));
-
-    private final Map<Long, RagIndexStateEntity> rows = new ConcurrentHashMap<>();
-    @TempDir Path dir;
-    private Path path;
-    private BookEntity book;
-
-    @BeforeEach
-    void setUp() throws IOException {
-        path = Files.writeString(dir.resolve("book.epub"), "original");
-        book = BookEntity.builder().id(2L).library(LibraryEntity.builder().id(3L).build())
-                .libraryPath(LibraryPathEntity.builder().path(dir.toString()).build()).build();
-        var file = BookFileEntity.builder().id(1L).book(book).fileSubPath("").fileName("book.epub")
-                .isBookFormat(true).bookType(BookFileType.EPUB).build();
-        book.getBookFiles().add(file);
-        when(files.findById(1L)).thenReturn(Optional.of(file));
-        when(books.findByIdWithBookFiles(2L)).thenReturn(Optional.of(book));
-        when(states.findByBookFileId(anyLong())).thenAnswer(call ->
-                Optional.ofNullable(rows.get(call.getArgument(0, Long.class))));
-        when(states.save(any(RagIndexStateEntity.class))).thenAnswer(call -> {
-            RagIndexStateEntity state = call.getArgument(0);
-            state.setId(state.getBookFileId());
-            rows.put(state.getBookFileId(), state);
-            return state;
-        });
-        when(states.findAll()).thenAnswer(call -> List.copyOf(rows.values()));
-        doAnswer(call -> {
-            rows.remove(call.getArgument(0, Long.class));
-            return null;
-        }).when(states).deleteByBookFileId(anyLong());
-        when(extractor.extract(path)).thenReturn(List.of(new EpubChunk(0, "text", null)));
-        when(embeddings.embedDocuments("book.epub", List.of("text"))).thenReturn(List.of(List.of(1f)));
-        when(store.countChunks(eq(1L), anyString())).thenReturn(1L);
-    }
-
-    @AfterEach
-    void shutdown() {
-        service.close();
-    }
-
+class RagIndexLifecycleTest extends RagIndexFixture {
     @Test
     void snapshotSeparatesOldRowsFromThisRunAndCountsOnlyAcknowledgedBatches() throws IOException {
         Path snapshot = dir.resolve("progress.json");
@@ -221,6 +160,25 @@ class RagIndexLifecycleTest {
         assertEquals(RagIndexStatus.FAILED, rows.get(1L).getStatus());
         assertNull(rows.get(1L).getActiveRevision());
         assertNull(rows.get(1L).getPendingRevision());
+    }
+
+    @Test
+    void splitterFailurePreservesPublishedRevision() throws IOException {
+        service.indexFile(1L);
+        var previous = rows.get(1L).getActiveRevision();
+        Files.writeString(path, "new edition");
+        var error = new IllegalStateException("splitter timed out");
+        when(extractor.extract(path)).thenThrow(error);
+        assertSame(error, assertThrows(IllegalStateException.class, () -> service.indexFile(1L)));
+        var state = rows.get(1L);
+        assertEquals(RagIndexStatus.FAILED, state.getStatus());
+        assertEquals(previous, state.getActiveRevision());
+        assertNull(state.getPendingRevision());
+        assertEquals("splitter timed out", state.getFailureReason());
+        assertTrue(service.readyRevision(1L).isEmpty());
+        verify(embeddings, times(1)).embedDocuments(anyString(), anyList());
+        verify(store, times(1)).upsertChunks(any(), anyList(), anyList());
+        verify(store, never()).deleteRevision(eq(1L), eq(previous));
     }
 
     @Test

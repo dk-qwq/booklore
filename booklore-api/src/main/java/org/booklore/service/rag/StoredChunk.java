@@ -11,6 +11,7 @@ public record StoredChunk(
         long bookId,
         long bookFileId,
         String fileHash,
-        String revision) {
+        String revision,
+        int level) {
 
 }

@@ -33,6 +33,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -80,7 +81,7 @@ class BookChatFlowTest {
         when(states.findByBookFileIdIn(Set.of(81L))).thenReturn(List.of(state));
         when(states.findByLibraryId(7L)).thenReturn(List.of(state));
         var locator = new EpubLocator(0, "ch1.xhtml", "Chapter I", 1, 0, 5, "watch", "", "");
-        var chunk = new StoredChunk(id, 0, "watch", locator, 7, 42, 81, hash, "v1");
+        var chunk = new StoredChunk(id, 0, "watch", locator, 7, 42, 81, hash, "v1", 0);
         when(store.findChunk(7, id)).thenReturn(Optional.of(chunk));
         when(model.rewriteQuery("why", List.of())).thenReturn("rabbit");
         when(embeddings.embedQuery("rabbit")).thenReturn(List.of(1f));
@@ -100,6 +101,43 @@ class BookChatFlowTest {
         ask().andExpect(status().isOk()).andExpect(jsonPath("$.insufficientEvidence").value(false))
                 .andExpect(jsonPath("$.citations[0].chunkId").value(id.toString()))
                 .andExpect(jsonPath("$.citations[0].bookFileId").value(81));
+    }
+
+    @Test
+    void returnsFullMultiParagraphSourceAfterShortPreview() throws Exception {
+        var preview = "甲".repeat(399) + "📖";
+        var text = preview + "\n\n白兔从马甲口袋里掏出怀表。";
+        var locator = new EpubLocator(2, "two.xhtml", "第二章", 7, 0, preview.length(),
+                "甲".repeat(40), "", "甲".repeat(40));
+        var full = new StoredChunk(id, 4, text, locator, 7, 42, 81, state.getActiveFileHash(), "v1", 0);
+        when(store.search(7, List.of(1f), 20)).thenReturn(List.of(new SearchHit(full, 1)));
+        when(store.findChunk(7, id)).thenReturn(Optional.of(full));
+        when(model.generateAnswer(eq("why"), eq(List.of()), anyList())).thenAnswer(call -> {
+            List<Evidence> evidence = call.getArgument(2);
+            assertEquals(List.of(full),
+                    evidence.stream().map(Evidence::chunk).toList());
+            return new ModelAnswer("怀表", List.of(1), false);
+        });
+
+        ask().andExpect(status().isOk()).andExpect(jsonPath("$.answer").value("怀表"))
+                .andExpect(jsonPath("$.citations[0].chunkId").value(id.toString()))
+                .andExpect(jsonPath("$.citations[0].excerpt").value(preview));
+        mvc.perform(get(SOURCE, id)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.chapterTitle").value("第二章"))
+                .andExpect(jsonPath("$.locator.paragraphIndex").value(7))
+                .andExpect(jsonPath("$.locator.endOffset").value(401))
+                .andExpect(jsonPath("$.excerpt").value(text));
+        state.setActiveRevision("v2");
+        mvc.perform(get(SOURCE, id)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void failedIndexCannotSupplyEvidenceEvenWhenOldVectorsStillExist() throws Exception {
+        state.setStatus(RagIndexStatus.FAILED);
+        ask().andExpect(status().isOk()).andExpect(jsonPath("$.insufficientEvidence").value(true))
+                .andExpect(jsonPath("$.citations").isEmpty());
+        verify(model, never()).generateAnswer(anyString(), anyList(), anyList());
+        mvc.perform(get(SOURCE, id)).andExpect(status().isNotFound());
     }
 
     @Test

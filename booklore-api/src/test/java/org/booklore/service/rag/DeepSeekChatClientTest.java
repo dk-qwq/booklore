@@ -84,7 +84,7 @@ class DeepSeekChatClientTest {
                 {"answer":"怀表","source_ids":[1,1],"insufficient_evidence":false}
                 """);
         var locator = new EpubLocator(2, "ch.xhtml", "第一章", 1, 0, 7, "掏出了怀表", "", "");
-        var chunk = new StoredChunk(UUID.randomUUID(), 7, "白兔掏出了怀表", locator, 1, 2, 3, "hash", "rev");
+        var chunk = new StoredChunk(UUID.randomUUID(), 7, "白兔掏出了怀表", locator, 1, 2, 3, "hash", "rev", 0);
         var evidence = new Evidence(1, "爱丽丝", chunk);
 
         var answer = client.generateAnswer("拿出了什么？", List.of(), List.of(evidence));

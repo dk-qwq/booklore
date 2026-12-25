@@ -34,7 +34,7 @@ class RagIndexServiceTest {
     private RagIndexService indexService(RagProperties props) {
         return new RagIndexService(files, mock(BookRepository.class), states,
                 mock(EpubChunkExtractor.class), mock(EmbeddingService.class), mock(QdrantChunkStore.class),
-                new TransactionTemplate(mock(PlatformTransactionManager.class)), new ObjectMapper(), props);
+                new TransactionTemplate(mock(PlatformTransactionManager.class)), new ObjectMapper(), props, mock(BookSummaryService.class));
     }
 
     private String revision(RagProperties props) {
@@ -47,15 +47,15 @@ class RagIndexServiceTest {
     }
 
     @Test
-    void revisionTracksModelAndOverlapButIgnoresBatchSize() {
+    void revisionTracksModelAndCapacityButIgnoresBatchSize() {
         var props = RagTestProperties.gemini("test");
         var e = props.embedding();
         var original = revision(props);
         var smallerBatch = new RagProperties.Embedding(e.provider(), e.model(), e.dimensions(), 4, 1, null, null, null);
         var otherModel = new RagProperties.Embedding(e.provider(), "other", e.dimensions(), 32, 1, null, null, null);
-        assertEquals(original, revision(new RagProperties(smallerBatch, props.chunking(), props.qdrant())));
-        assertNotEquals(original, revision(new RagProperties(otherModel, props.chunking(), props.qdrant())));
-        assertNotEquals(original, revision(new RagProperties(e, new RagProperties.Chunking(512, 0), props.qdrant())));
+        assertEquals(original, revision(new RagProperties(smallerBatch, props.chunking(), props.qdrant(), props.splitter())));
+        assertNotEquals(original, revision(new RagProperties(otherModel, props.chunking(), props.qdrant(), props.splitter())));
+        assertNotEquals(original, revision(new RagProperties(e, new RagProperties.Chunking(512, 0), props.qdrant(), props.splitter())));
     }
 
     @TempDir Path dir;

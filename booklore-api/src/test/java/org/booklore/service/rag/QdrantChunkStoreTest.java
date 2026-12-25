@@ -35,6 +35,105 @@ class QdrantChunkStoreTest {
     }
 
     @Test
+    void resumeChecksEveryPageAndRejectsStaleTextRevisionAndInvalidVectors() throws IOException {
+        var mapper = new JsonMapper();
+        var chunks = IntStream.range(0, 7).mapToObj(i -> new EpubChunk(i, "text" + i, LOCATOR)).toList();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var url = "http://127.0.0.1:" + server.getAddress().getPort();
+        try (var store = new QdrantChunkStore(mapper, RagTestProperties.gemini("resume"), url, "")) {
+            var points = mapper.createArrayNode();
+            for (var chunk : chunks) {
+                int i = chunk.chunkIndex();
+                var point = points.addObject();
+                point.put("id", store.chunkId(81, "v5", i).toString());
+                point.set("vector", mapper.valueToTree(switch (i) {
+                    case 2 -> List.of(1f);
+                    case 3 -> Collections.nCopies(768, 0f);
+                    default -> VECTOR;
+                }));
+                if (i == 5) ((tools.jackson.databind.node.ArrayNode) point.get("vector")).setNull(0);
+                var payload = point.putObject("payload");
+                payload.put("library_id", 7).put("book_id", 42).put("book_file_id", 81)
+                        .put("file_hash", "hash").put("revision", i == 4 ? "v4" : "v5")
+                        .put("chunk_index", i).put("level", 0).put("text", i == 1 ? "stale" : chunk.text());
+                payload.set("source_locator", mapper.rebuild()
+                        .propertyNamingStrategy(tools.jackson.databind.PropertyNamingStrategies.SNAKE_CASE)
+                        .build().valueToTree(LOCATOR));
+            }
+            server.createContext("/collections/resume/points/scroll", exchange -> {
+                try (exchange) {
+                    var request = mapper.readTree(exchange.getRequestBody().readAllBytes());
+                    var page = mapper.createObjectNode();
+                    var items = page.putArray("points");
+                    if (request.path("with_vector").asBoolean()) {
+                        if (request.has("offset")) items.add(points.get(6));
+                        else {
+                            for (int i = 0; i < 6; i++) items.add(points.get(i));
+                            page.put("next_page_offset", "next");
+                        }
+                    }
+                    var bytes = mapper.writeValueAsBytes(Map.of("status", "ok", "result", page));
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, bytes.length);
+                    exchange.getResponseBody().write(bytes);
+                }
+            });
+            server.start();
+            assertThat(store.reusableChunks(source(7, 81, "v5"), chunks)).containsExactlyInAnyOrder(0, 6);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void multiParagraphPayloadRoundTripsWithFirstParagraphLocator() throws IOException {
+        var mapper = new JsonMapper();
+        var requests = new CopyOnWriteArrayList<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String root = "/collections/test_roundtrip";
+        server.createContext(root, exchange -> {
+            try (exchange) {
+                var path = exchange.getRequestURI().getPath().substring(root.length());
+                var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                String result = switch (path) {
+                    case "/exists" -> "{\"exists\":false}";
+                    case "" -> "true";
+                    case "/index" -> "{\"status\":\"completed\"}";
+                    case "/points" -> {
+                        requests.add(body);
+                        yield "{\"status\":\"completed\"}";
+                    }
+                    case "/points/query" -> {
+                        var point = mapper.readTree(requests.getFirst()).at("/points/0");
+                        yield mapper.writeValueAsString(Map.of("points", List.of(Map.of(
+                                "id", point.required("id"), "payload", point.required("payload"), "score", 0.9))));
+                    }
+                    default -> throw new IllegalArgumentException(path);
+                };
+                var bytes = ("{\"status\":\"ok\",\"result\":" + result + "}").getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        server.start();
+        var url = "http://127.0.0.1:" + server.getAddress().getPort();
+        try (var store = new QdrantChunkStore(mapper, RagTestProperties.gemini("test_roundtrip"), url, "")) {
+            var locator = new EpubLocator(1, "ch1.xhtml", "出发", 7, 3, 4, "乙", "甲😀", "");
+            var chunk = new EpubChunk(2, "乙\n\n尾段", locator);
+            store.upsertChunks(source(7, 81, "v4"), List.of(chunk), List.of(VECTOR));
+            assertThat(mapper.readTree(requests.getFirst()).at("/points/0/payload/source_locator/start_offset")
+                    .asInt()).isEqualTo(3);
+            var result = store.search(7, VECTOR, 1).getFirst().chunk();
+            assertThat(result.text()).isEqualTo(chunk.text());
+            assertThat(result.locator()).isEqualTo(locator);
+            assertThat(result.chunkId()).isEqualTo(store.chunkId(81, "v4", 2));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void sendsQdrantRequestsWithoutAnHttp2Upgrade() throws IOException {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/collections/test_ollama/points/count", exchange -> {
@@ -208,7 +307,7 @@ class QdrantChunkStoreTest {
             store.upsertChunks(source, List.of(last), List.of(VECTOR));
             assertThat(store.countChunks(10, "a")).isEqualTo(129);
             var id = store.chunkId(10, "a", 128);
-            var expected = new StoredChunk(id, 128, last.text(), LOCATOR, 1, 42, 10, "hash", "a");
+            var expected = new StoredChunk(id, 128, last.text(), LOCATOR, 1, 42, 10, "hash", "a", 0);
             assertThat(store.findChunk(1, id)).contains(expected);
             assertThat(store.findChunk(2, id)).isEmpty();
             store.upsertChunks(source(2, 20, "a"), List.of(last), List.of(VECTOR));

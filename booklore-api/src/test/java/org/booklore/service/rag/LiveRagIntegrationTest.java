@@ -15,7 +15,10 @@ import org.booklore.repository.BookRepository;
 import org.booklore.repository.RagIndexStateRepository;
 import org.booklore.service.restriction.ContentRestrictionService;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
+import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
@@ -36,7 +39,10 @@ import static org.mockito.Mockito.*;
 
 // Opt-in only: sends public-domain sample passages to paid model APIs.
 @EnabledIfEnvironmentVariable(named = "RUN_LIVE_BOOKLORE_RAG", matches = "true")
+@SpringJUnitConfig(classes = SplitterTestConfig.class, initializers = ConfigDataApplicationContextInitializer.class)
 class LiveRagIntegrationTest {
+    @Autowired TextChunkSplitter splitter;
+
     @Test
     void aliceQuestionWithLiveModelsAndVectorStore() throws Exception {
         var root = Path.of("..").toRealPath();
@@ -47,7 +53,7 @@ class LiveRagIntegrationTest {
         var path = root.resolve("demo-books/11.epub");
         String collection = "booklore_live_" + UUID.randomUUID();
         var props = RagTestProperties.gemini(collection);
-        var all = new EpubChunkExtractor(props).extract(path);
+        var all = new EpubChunkExtractor(props, splitter).extract(path);
         var target = all.stream().filter(c -> c.text().contains("waistcoat-pocket") && c.text().contains("watch"))
                 .findFirst().orElseThrow();
         var sample = new ArrayList<EpubChunk>();
@@ -89,7 +95,10 @@ class LiveRagIntegrationTest {
         var gemini = new GeminiEmbeddingService(props, config.getProperty("GOOGLE_API_KEY"));
         var deepseek = new DeepSeekChatClient(mapper, config.getProperty("DEEPSEEK_API_KEY"),
                 config.getProperty("DEEPSEEK_MODEL"), "https://api.deepseek.com/chat/completions");
-        var index = new RagIndexService(files, books, states, extractor, gemini, store, tx, mapper, props);
+        // This citation test samples non-contiguous original IDs and indexes only those originals.
+        var summaries = mock(BookSummaryService.class);
+        when(summaries.expandWithSummaries(anyLong(), eq(sample), any())).thenReturn(sample);
+        var index = new RagIndexService(files, books, states, extractor, gemini, store, tx, mapper, props, summaries);
         var chat = new BookChatService(store, states, gemini, deepseek, books, auth, restrictions, tx);
         try {
             System.out.println("Indexing into " + collection);
@@ -136,6 +145,7 @@ class LiveRagIntegrationTest {
         } finally {
             index.close();
             gemini.close();
+            store.close();
             RestClient.create(url).delete().uri("/collections/" + collection).retrieve().toBodilessEntity();
         }
     }

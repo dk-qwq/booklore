@@ -17,7 +17,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class EmbeddingConfigurationTest {
     @Configuration(proxyBeanMethods = false)
     @EnableConfigurationProperties(RagProperties.class)
-    @Import({OllamaEmbeddingService.class, GeminiEmbeddingService.class})
+    @Import({OllamaEmbeddingService.class, GeminiEmbeddingService.class, PythonTextChunkSplitter.class, EpubChunkExtractor.class})
     static class EmbeddingConfig {}
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
@@ -36,14 +36,17 @@ class EmbeddingConfigurationTest {
             assertThat(props.embedding().concurrency()).isEqualTo(2);
             assertThat(props.embedding().keepAlive()).isEqualTo(Duration.ofMinutes(30));
             assertThat(props.embedding().timeout()).isEqualTo(Duration.ofSeconds(120));
-            assertThat(props.chunking()).isEqualTo(new RagProperties.Chunking(512, 64));
+            assertThat(context).hasSingleBean(TextChunkSplitter.class).hasSingleBean(EpubChunkExtractor.class);
+            assertThat(context.getBean(TextChunkSplitter.class)).isInstanceOf(PythonTextChunkSplitter.class);
+            assertThat(props.chunking()).isEqualTo(new RagProperties.Chunking(768, 0));
             assertThat(props.qdrant().collection()).isEqualTo("book_chunks_qwen3_v1");
         });
     }
 
     @Test
     void geminiProfileSwitchesModelDimensionsAndCollectionTogether() {
-        runner.withPropertyValues("spring.profiles.active=gemini", "GOOGLE_API_KEY=test-key").run(context -> {
+        runner.withPropertyValues("spring.profiles.active=gemini", "GOOGLE_API_KEY=test-key",
+                "rag.splitter.python=python", "rag.splitter.script=worker.py", "rag.splitter.timeout=10s").run(context -> {
             assertThat(context).hasSingleBean(EmbeddingService.class).hasSingleBean(GeminiEmbeddingService.class);
             assertThat(context.getBean(RagProperties.class)).isEqualTo(RagTestProperties.gemini("book_chunks_gemini_v2"));
         });

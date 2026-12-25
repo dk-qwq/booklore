@@ -2,11 +2,12 @@ package org.booklore.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.nio.file.Path;
 import java.time.Duration;
 
 @ConfigurationProperties(prefix = "rag")
 public record RagProperties(
-        Embedding embedding, Chunking chunking, Qdrant qdrant
+        Embedding embedding, Chunking chunking, Qdrant qdrant, Splitter splitter
 ) {
 
     public RagProperties {
@@ -59,5 +60,10 @@ public record RagProperties(
     }
 
     public record Qdrant(String collection) {
+    }
+
+    public record Splitter(
+            String python, String script, Duration timeout
+    ) {
     }
 }

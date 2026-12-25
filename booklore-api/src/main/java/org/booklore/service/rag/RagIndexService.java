@@ -12,6 +12,7 @@ import org.booklore.model.enums.RagIndexStatus;
 import org.booklore.repository.BookFileRepository;
 import org.booklore.repository.BookRepository;
 import org.booklore.repository.RagIndexStateRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
@@ -42,7 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Lazy
 @RequiredArgsConstructor
 public class RagIndexService {
-    private static final String CHUNK_VERSION = "epub-v3";
+    private static final String CHUNK_VERSION = "epub-v5";
 
     private final BookFileRepository fileRepository;
     private final BookRepository bookRepository;
@@ -53,6 +54,7 @@ public class RagIndexService {
     private final TransactionTemplate transactions;
     private final ObjectMapper objectMapper;
     private final RagProperties ragProperties;
+    private final BookSummaryService summaryService;
 
     @Value("${RAG_ONLY_BOOK_FILE_ID:#{null}}")
     private Long onlyBookFileId;
@@ -224,10 +226,19 @@ public class RagIndexService {
         if (chunks.isEmpty()) {
             throw new IllegalStateException("No chunks extracted");
         }
-
-        if (progress != null) progress.extracted(source.path(), chunks.size());
+        var expanded = summaryService.expandWithSummaries(source.bookFileId(), chunks,
+                (level, done, total, active) -> {
+                    if (progress != null && progress.enabled()) {
+                        progress.summary(source.path(), level, done, total, active);
+                    }
+                });
+        var reused = chunkStore.reusableChunks(source, expanded);
+        chunks = expanded.stream().filter(chunk -> !reused.contains(chunk.chunkIndex())).toList();
+        log.info("RAG file {}: reusing {} of {} chunks", source.bookFileId(), reused.size(), expanded.size());
+        if (progress != null) progress.extracted(source.path(), expanded.size(), reused.size());
         var config = ragProperties.embedding();
-        record Batch(List<EpubChunk> chunks, Future<List<List<Float>>> vectors) {}
+        record Batch(List<EpubChunk> chunks, Future<List<List<Float>>> vectors) {
+        }
         var pending = new ArrayDeque<Batch>();
         try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
             int next = 0;
@@ -250,7 +261,7 @@ public class RagIndexService {
                     var batch = pending.removeFirst();
                     chunkStore.upsertChunks(source, batch.chunks(), batch.vectors().get());
                     written += batch.chunks().size();
-                    if (progress != null) progress.written(written);
+                    if (progress != null) progress.written(reused.size() + written);
                 }
             } finally {
                 workers.shutdownNow();
@@ -265,11 +276,11 @@ public class RagIndexService {
 
         long count = chunkStore.countChunks(source.bookFileId(), source.revision());
 
-        if (count != chunks.size()) {
+        if (count != expanded.size()) {
             throw new IllegalStateException("Chunks count mismatch");
         }
 
-        return chunks.size();
+        return expanded.size();
     }
 
     private void beginIndex(IndexSource source) {

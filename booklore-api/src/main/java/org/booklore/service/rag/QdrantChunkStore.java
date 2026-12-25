@@ -164,7 +164,7 @@ public class QdrantChunkStore implements AutoCloseable {
     }
 
     private record Payload(long libraryId, long bookId, long bookFileId, String fileHash,
-                           String revision, int chunkIndex, String text, EpubLocator sourceLocator) {
+                           String revision, int chunkIndex, String text, EpubLocator sourceLocator, int level) {
     }
 
     private record Point(UUID id, Payload payload, List<Float> vector) {
@@ -190,7 +190,7 @@ public class QdrantChunkStore implements AutoCloseable {
             EpubChunk chunk = chunks.get(i);
             UUID id = chunkId(source.bookFileId(), source.revision(), chunk.chunkIndex());
             var payload = new Payload(source.libraryId(), source.bookId(), source.bookFileId(),
-                    source.fileHash(), source.revision(), chunk.chunkIndex(), chunk.text(), chunk.locator());
+                    source.fileHash(), source.revision(), chunk.chunkIndex(), chunk.text(), chunk.locator(), chunk.level());
             points.add(new Point(id, payload, vectors.get(i)));
         }
         initializeIfNeeded();
@@ -213,7 +213,7 @@ public class QdrantChunkStore implements AutoCloseable {
             throw new IllegalStateException("Qdrant returned a chunk outside the requested library");
         }
         return new StoredChunk(id, payload.chunkIndex(), payload.text(), payload.sourceLocator(),
-                payload.libraryId(), payload.bookId(), payload.bookFileId(), payload.fileHash(), payload.revision());
+                payload.libraryId(), payload.bookId(), payload.bookFileId(), payload.fileHash(), payload.revision(), payload.level());
     }
 
     public List<SearchHit> search(long libraryId, List<Float> vector, int limit) {
@@ -234,10 +234,15 @@ public class QdrantChunkStore implements AutoCloseable {
     // Stop immediately when the visitor has collected enough matches.
     private void scroll(List<Map<String, Object>> conditions, Object payload, int pageSize,
                         Predicate<JsonNode> continueAfter) {
+        scroll(conditions, payload, pageSize, false, continueAfter);
+    }
+
+    private void scroll(List<Map<String, Object>> conditions, Object payload, int pageSize,
+                        boolean vectors, Predicate<JsonNode> continueAfter) {
         var body = mapper.createObjectNode();
         body.set("filter", mapper.valueToTree(Map.of("must", conditions)));
         body.set("with_payload", mapper.valueToTree(payload));
-        body.put("with_vector", false);
+        body.put("with_vector", vectors);
         body.put("limit", pageSize);
         while (true) {
             JsonNode result = call(HttpMethod.POST, "/points/scroll", body);
@@ -252,6 +257,40 @@ public class QdrantChunkStore implements AutoCloseable {
             }
             body.set("offset", offset);
         }
+    }
+
+    Set<Integer> reusableChunks(IndexSource source, List<EpubChunk> chunks) {
+        var reusable = new LinkedHashSet<Integer>();
+        scroll(List.of(match("book_file_id", source.bookFileId()), match("revision", source.revision())),
+                true, PAGE_SIZE, true, point -> {
+            var payload = point.path("payload");
+            int index = payload.path("chunk_index").asInt(-1);
+            if (index < 0 || index >= chunks.size()) return true;
+            var chunk = chunks.get(index);
+            if (chunk.chunkIndex() != index
+                    || !chunkId(source.bookFileId(), source.revision(), index).toString().equals(point.path("id").asString(""))
+                    || !validVector(point.path("vector"))) return true;
+            var expected = new Payload(source.libraryId(), source.bookId(), source.bookFileId(),
+                    source.fileHash(), source.revision(), index, chunk.text(), chunk.locator(), chunk.level());
+            if (!payload.path("level").isIntegralNumber() || !payload.path("chunk_index").isIntegralNumber()) return true;
+            try {
+                if (expected.equals(mapper.treeToValue(payload, Payload.class))) reusable.add(index);
+            } catch (tools.jackson.core.JacksonException invalidPayload) {
+                // A malformed payload is replaced by the next upsert.
+            }
+            return true;
+        });
+        return reusable;
+    }
+
+    private boolean validVector(JsonNode vector) {
+        if (!vector.isArray() || vector.size() != DIMENSIONS) return false;
+        boolean nonzero = false;
+        for (var component : vector) {
+            if (!component.isNumber() || !Float.isFinite(component.floatValue())) return false;
+            nonzero |= component.floatValue() != 0;
+        }
+        return nonzero;
     }
 
     private static String normalize(String text) {

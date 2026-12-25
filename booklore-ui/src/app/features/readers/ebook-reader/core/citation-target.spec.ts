@@ -32,7 +32,21 @@ describe('EPUB citations', () => {
     expect(citationRange(doc, {...source, locator: {...source.locator, paragraphIndex: 9}})).toBeNull();
   });
 
-  it.each([[1, 'chapter'], [0, 'missing']] as const)('checks the actual section %i after fallback', async (index, result) => {
+  const multi: SourceResponse = {
+    ...source, excerpt: 'white rabbit\n\nwhite rabbit',
+    locator: {...source.locator, paragraphIndex: 0}
+  };
+
+  it('does not mistake the first anchor for the entire multi-paragraph excerpt', () => {
+    expect(citationRange(doc, multi)).toBeNull();
+  });
+
+  it.each([
+    [1, 'chapter', {...source, excerpt: 'removed'}],
+    [0, 'missing', {...source, excerpt: 'removed'}],
+    [1, 'chapter', multi],
+    [0, 'missing', multi]
+  ] as const)('checks section %i after fallback (%s, case %#)', async (index, result, request) => {
     TestBed.configureTestingModule({providers: [
       {provide: ReaderAnnotationService, useValue: {}},
       {provide: ReaderEventService, useValue: {}},
@@ -44,7 +58,7 @@ describe('EPUB citations', () => {
       book: {sections: [{id: 'cover.xhtml'}, {id: 'text/ch1.xhtml', createDocument: async () => doc}]},
       goTo, lastLocation: {index}
     };
-    expect(await firstValueFrom(manager.goToSource({...source, excerpt: 'removed'}))).toBe(result);
+    expect(await firstValueFrom(manager.goToSource(request))).toBe(result);
     expect(goTo).toHaveBeenCalledExactlyOnceWith(1);
   });
 });

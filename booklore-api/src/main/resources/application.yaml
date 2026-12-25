@@ -106,5 +106,12 @@ logging:
 
 rag:
   chunking:
-    chunk-size: 512
-    overlap: 64
+    chunk-size: 768
+    overlap: 0
+  splitter:
+    python: ${RAG_SPLITTER_PYTHON:../local/rag-splitter-venv/Scripts/python.exe}
+    script: ${RAG_SPLITTER_SCRIPT:../scripts/rag-splitter/worker.py}
+    timeout: ${RAG_SPLITTER_TIMEOUT:10s}
+  summary:
+    group-size: 4
+    concurrency: ${RAG_SUMMARY_CONCURRENCY:4}
