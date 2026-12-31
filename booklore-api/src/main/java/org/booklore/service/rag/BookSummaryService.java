@@ -52,6 +52,10 @@ public class BookSummaryService {
         this.groupSize = groupSize;
     }
 
+    String recipe() {
+        return "tree-v1/" + groupSize + "/" + model.recipe();
+    }
+
     public List<EpubChunk> expandWithSummaries(List<EpubChunk> chunks) {
         return expandWithSummaries(chunks, (level, completed, total, active) -> {});
     }

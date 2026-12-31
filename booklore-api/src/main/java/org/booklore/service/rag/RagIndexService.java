@@ -149,7 +149,7 @@ public class RagIndexService {
                 title,
                 e.provider(), e.model(), e.dimensions(),
                 c.chunkSize(), c.overlap(),
-                CHUNK_VERSION
+                CHUNK_VERSION, String.valueOf(summaryService.recipe())
         );
 
         byte[] bytes = objectMapper.writeValueAsBytes(inputs);
@@ -164,7 +164,11 @@ public class RagIndexService {
     }
 
     private boolean isIndexComplete(RagIndexStateEntity state, IndexSource source) {
+        // Chat only accepts published rows. A matching retained revision may be
+        // left behind by a failed or interrupted rebuild of a different edition.
         return state != null
+                && state.getStatus() == RagIndexStatus.READY
+                && state.getPendingRevision() == null
                 && sameOwner(state, source)
                 && Objects.equals(state.getActiveFileHash(), source.fileHash())
                 && Objects.equals(state.getActiveRevision(), source.revision())
@@ -177,7 +181,20 @@ public class RagIndexService {
         return doIndex(bookFileId, null);
     }
 
+    // Bounded locks also cover direct indexFile calls outside the single-thread executor.
+    // Single bean/process only. The removal path may re-enter doIndex on restoration.
+    private final Object[] writers = java.util.stream.IntStream.range(0, 32)
+            .mapToObj(i -> new Object()).toArray();
+
+    private Object writer(long id) { return writers[Math.floorMod(id, writers.length)]; }
+
     private IndexResult doIndex(long bookFileId, RagSyncProgress progress) {
+        synchronized (writer(bookFileId)) {
+            return indexLocked(bookFileId, progress);
+        }
+    }
+
+    private IndexResult indexLocked(long bookFileId, RagSyncProgress progress) {
         if (!inScope(bookFileId)) {
             throw new IllegalArgumentException("File outside configured RAG indexing scope");
         }
@@ -485,6 +502,12 @@ public class RagIndexService {
     }
 
     private void removeFileIndex(long bookFileId) {
+        synchronized (writer(bookFileId)) {
+            removeLocked(bookFileId);
+        }
+    }
+
+    private void removeLocked(long bookFileId) {
         if (!inScope(bookFileId)) return;
         RemovalAction action = checkRemoval(bookFileId);
 

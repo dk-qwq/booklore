@@ -146,6 +146,45 @@ class RagIndexLifecycleTest extends RagIndexFixture {
     }
 
     @Test
+    void restoringOriginalAfterSplitterFailureRepublishesReusableChunks() throws IOException {
+        service.indexFile(1L);
+        var original = rows.get(1L).getActiveRevision();
+        Files.writeString(path, "new edition");
+        doThrow(new IllegalStateException("splitter")).when(extractor).extract(path);
+        assertThrows(IllegalStateException.class, () -> service.indexFile(1L));
+        assertEquals(RagIndexStatus.FAILED, rows.get(1L).getStatus());
+
+        Files.writeString(path, "original");
+        assertEquals(Optional.of(original), service.readyRevision(1L));
+        doReturn(List.of(new EpubChunk(0, "text", null))).when(extractor).extract(path);
+        when(store.reusableChunks(any(), anyList())).thenReturn(Set.of(0));
+        assertTrue(service.indexIfChanged(1L));
+        var state = rows.get(1L);
+        assertEquals(RagIndexStatus.READY, state.getStatus());
+        assertEquals(original, state.getActiveRevision());
+        assertNull(state.getPendingRevision());
+        assertNull(state.getFailureReason());
+        assertFalse(service.indexIfChanged(1L));
+        verify(embeddings, times(1)).embedDocuments(anyString(), anyList());
+        verify(store, times(1)).upsertChunks(any(), anyList(), anyList());
+    }
+
+    @Test
+    void restoringOriginalAfterInterruptedRebuildClearsPendingRevision() {
+        service.indexFile(1L);
+        var state = rows.get(1L);
+        var original = state.getActiveRevision();
+        state.setStatus(RagIndexStatus.INDEXING);
+        state.setPendingRevision("interrupted-edition");
+        when(store.reusableChunks(any(), anyList())).thenReturn(Set.of(0));
+        assertTrue(service.indexIfChanged(1L));
+        assertEquals(RagIndexStatus.READY, rows.get(1L).getStatus());
+        assertEquals(original, rows.get(1L).getActiveRevision());
+        assertNull(rows.get(1L).getPendingRevision());
+        assertFalse(service.indexIfChanged(1L));
+    }
+
+    @Test
     void incompleteVectorCountTriggersRepair() {
         service.indexFile(1L);
         when(store.countChunks(eq(1L), anyString())).thenReturn(0L, 1L);

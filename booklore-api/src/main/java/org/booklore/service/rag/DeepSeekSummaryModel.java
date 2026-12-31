@@ -94,8 +94,7 @@ public class DeepSeekSummaryModel implements SummaryModel {
         return summarize(0, inputs);
     }
 
-    @Override
-    public String summarize(long bookFileId, List<String> inputs) {
+    private JsonNode request(List<String> inputs) {
         var body = mapper.createObjectNode();
         body.put("stream", false);
         body.put("max_tokens", MAX_ANSWER_TOKEN);
@@ -108,14 +107,28 @@ public class DeepSeekSummaryModel implements SummaryModel {
 
         body.set("messages", mapper.valueToTree(messages));
 
-        // Hash the exact request, including model, prompt and ordered child texts.
-        if (bookFileId == 0) return generate(bookFileId, body);
-        byte[] key;
+        return body;
+    }
+
+    @Override
+    public String recipe() {
+        // Never include authorization headers or return the raw endpoint.
+        return java.util.HexFormat.of().formatHex(requestKey(request(List.of())));
+    }
+
+    private byte[] requestKey(JsonNode body) {
         try {
-            key = MessageDigest.getInstance("SHA-256").digest(mapper.writeValueAsBytes(List.of(endpoint, body)));
+            return MessageDigest.getInstance("SHA-256").digest(mapper.writeValueAsBytes(List.of(endpoint, body)));
         } catch (NoSuchAlgorithmException ex) {
             throw new IllegalStateException(ex);
         }
+    }
+
+    @Override
+    public String summarize(long bookFileId, List<String> inputs) {
+        var body = request(inputs);
+        if (bookFileId == 0) return generate(bookFileId, body);
+        byte[] key = requestKey(body);
         var cached = jdbc.queryForList(
                 "SELECT summary_text FROM rag_summary_cache WHERE book_file_id = ? AND request_hash = ?",
                 String.class, bookFileId, key);
